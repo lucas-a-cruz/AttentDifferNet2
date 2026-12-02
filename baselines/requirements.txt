@@ -1,0 +1,9 @@
+# Ambiente separado para anomalib e YOLO (as versões de torch diferem das de requirements.txt).
+# Para GPU, instale torch/torchvision pelo índice da sua versão de CUDA antes deste arquivo.
+anomalib==2.8.0
+ultralytics==8.4.225
+scikit-image
+scikit-learn
+scipy
+Pillow
+tqdm
