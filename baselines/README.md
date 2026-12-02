@@ -30,6 +30,18 @@ python3.10 -m venv .venv-baselines
 .venv-baselines/bin/pip install -r baselines/requirements.txt
 ```
 
+Em servidores sem interface gráfica (erro `libGL.so.1: cannot open shared object file`),
+troque o OpenCV pela versão headless:
+
+```bash
+.venv-baselines/bin/pip uninstall -y opencv-python opencv-python-headless
+.venv-baselines/bin/pip install opencv-python-headless
+```
+
+GPUs Blackwell (RTX 50xx, RTX PRO 6000) exigem PyTorch com CUDA 12.8 ou mais novo
+(`--index-url https://download.pytorch.org/whl/cu128`); o `torch==2.5.1` de
+`requirements.txt` não roda nelas.
+
 O anomalib e o YOLO baixam pesos pré-treinados (WideResNet-50, EfficientAD, YOLOv8) na
 primeira execução; o servidor precisa de acesso à internet ou dos pesos em cache.
 
