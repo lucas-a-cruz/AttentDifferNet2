@@ -65,7 +65,7 @@ PARALLEL=1 NUM_WORKERS=8 CUDA_VISIBLE_DEVICES=0 DATASET=/caminho/absoluto/inspla
 
 - `PARALLEL=1`: um processo por classe nas fases `sedifferent`, `anomalib` e `yolo`;
   os logs ficam em `logs/<fase>-<classe>.log`.
-- `NUM_WORKERS`: workers do DataLoader do SEDifferNet (padrão 0). Muda a sequência
+- `NUM_WORKERS`: workers do DataLoader em todas as fases (padrão 0). Cada worker usa `/dev/shm`; em contêineres Docker (64 MB por padrão) use 0 ou aumente com `--shm-size`. Muda a sequência
   aleatória das rotações de treino, então os pesos não são idênticos bit a bit aos de uma
   execução com 0 workers.
 - Em GPU, `cudnn.benchmark` fica ativado.
