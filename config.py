@@ -26,7 +26,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 
 device = "cuda"           # falls back to "cpu" automatically when no GPU is available
 seed = 42
-num_workers = 0
+num_workers = int(os.environ.get("NUM_WORKERS", 0))
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Data

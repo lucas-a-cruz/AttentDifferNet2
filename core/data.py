@@ -213,7 +213,8 @@ def _find_mask(gt_class_dir, fname):
 def loader(dataset, shuffle=False):
     """DataLoader with the ``config`` batch size (training) or 1 (evaluation)."""
     return DataLoader(dataset, batch_size=c.batch_size if shuffle else 1, shuffle=shuffle,
-                      num_workers=c.num_workers, pin_memory=torch.cuda.is_available())
+                      num_workers=c.num_workers, persistent_workers=c.num_workers > 0,
+                      pin_memory=torch.cuda.is_available())
 
 
 def first_view(images, device):

@@ -24,6 +24,8 @@ def resolve_device(name):
     if name.startswith('cuda') and not torch.cuda.is_available():
         print("CUDA not available; using CPU.")
         return 'cpu'
+    if name.startswith('cuda'):
+        torch.backends.cudnn.benchmark = True
     return name
 
 

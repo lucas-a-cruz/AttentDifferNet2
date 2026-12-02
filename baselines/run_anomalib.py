@@ -43,7 +43,7 @@ def parse_args():
     parser.add_argument('--work_dir', default=os.path.join('results', 'anomalib_work'))
     parser.add_argument('--max_epochs', type=int, default=None, help='overrides the per-model default')
     parser.add_argument('--batch_size', type=int, default=16)
-    parser.add_argument('--num_workers', type=int, default=4)
+    parser.add_argument('--num_workers', type=int, default=8)
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--device', default='auto', help="'auto', 'gpu' or 'cpu'")
     return parser.parse_args()

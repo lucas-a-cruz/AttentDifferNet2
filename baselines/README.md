@@ -56,6 +56,20 @@ Fases, nesta ordem: `split`, `materialize`, `sedifferent`, `anomalib`, `yolo`, `
 Cada fase grava um log em `logs/<fase>.log`. Variáveis opcionais: `CLASSES`, `REPO_PY`,
 `BASELINES_PY`. O resultado final fica em `results/summary.csv`.
 
+Para acelerar em GPUs grandes:
+
+```bash
+PARALLEL=1 NUM_WORKERS=8 CUDA_VISIBLE_DEVICES=0 DATASET=/caminho/absoluto/insplad-seg \
+    bash scripts/run_baselines.sh
+```
+
+- `PARALLEL=1`: um processo por classe nas fases `sedifferent`, `anomalib` e `yolo`;
+  os logs ficam em `logs/<fase>-<classe>.log`.
+- `NUM_WORKERS`: workers do DataLoader do SEDifferNet (padrão 0). Muda a sequência
+  aleatória das rotações de treino, então os pesos não são idênticos bit a bit aos de uma
+  execução com 0 workers.
+- Em GPU, `cudnn.benchmark` fica ativado.
+
 Cada script também roda isoladamente (`python -m baselines.<script> --help`).
 
 ## Observações

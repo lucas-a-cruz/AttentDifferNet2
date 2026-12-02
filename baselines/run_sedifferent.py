@@ -39,7 +39,7 @@ def parse_args():
 
 
 def train(args, val_dataset):
-    runs_dir = os.path.abspath(os.path.join(args.results, METHOD, 'runs'))
+    runs_dir = os.path.abspath(os.path.join(args.results, METHOD, 'runs', '+'.join(args.classes)))
     command = [sys.executable, 'train.py', '--dataset', os.path.abspath(val_dataset),
                '--classes', *args.classes, '--recipe', args.recipe, '--output_dir', runs_dir,
                '--device', args.device]
