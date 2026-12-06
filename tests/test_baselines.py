@@ -89,3 +89,42 @@ def test_sedifferent_exports_both_subsets(prepared, tmp_path):
         assert sorted(images) == sorted(manifest[subset])
         assert maps.shape == (len(images), 448, 448)
         assert timing['seconds_per_image'] > 0
+
+
+def _save_noisy_maps(results, method, manifest, splits_root, noise, seed):
+    rng = np.random.default_rng(seed)
+    for subset in SUBSETS:
+        root = subset_dataset(splits_root, subset, DATASET_NAME)
+        masks = load_masks(root, CLASS, manifest[subset])
+        labels = [int(mask.any()) for mask in masks]
+        maps = [mask.astype(np.float32) + noise * rng.standard_normal(mask.shape).astype(np.float32)
+                for mask in masks]
+        save_outputs(output_dir(results, method, CLASS, subset), manifest[subset], labels,
+                     [float(m.max()) for m in maps], maps)
+
+
+def test_postprocess_selects_on_validation(prepared, tmp_path):
+    manifest, _, splits_root = prepared
+    results = tmp_path / 'results'
+    _save_noisy_maps(results, 'noisy', manifest, splits_root, noise=2.0, seed=0)
+    _run('baselines.postprocess_maps', '--dataset_name', DATASET_NAME, '--results', str(results),
+         '--splits_root', str(splits_root))
+    selection = json.loads((results / 'noisy+post' / CLASS / 'selection.json').read_text())
+    assert selection['sigma'] > 0
+    for subset in SUBSETS:
+        images, _, _, maps, _ = load_outputs(output_dir(results, 'noisy+post', CLASS, subset))
+        assert images == manifest[subset] and maps.shape[0] == len(images)
+
+
+def test_compare_detects_the_better_method(prepared, tmp_path):
+    manifest, _, splits_root = prepared
+    results = tmp_path / 'results'
+    _save_noisy_maps(results, 'good', manifest, splits_root, noise=0.3, seed=0)
+    _save_noisy_maps(results, 'bad', manifest, splits_root, noise=3.0, seed=1)
+    _run('baselines.compare', '--dataset_name', DATASET_NAME, '--results', str(results),
+         '--splits_root', str(splits_root), '--reference', 'good', '--n_boot', '200')
+    with open(results / 'comparison.csv', encoding='utf-8') as fh:
+        rows = {(r['class_name'], r['metric']): r for r in csv.DictReader(fh)}
+    row = rows[(CLASS, 'pixel_auroc')]
+    assert float(row['delta']) < 0 and float(row['ci_high']) < 0
+    assert ('mean', 'pixel_auroc') in rows
