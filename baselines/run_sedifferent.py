@@ -5,7 +5,8 @@
 
 Training runs ``train.py`` on the ``val`` copy of the dataset, so the epochs of both
 heads are selected on the validation images only. Then the maps of the ``val`` and
-``holdout`` images are exported in the common format.
+``holdout`` images are exported in the common format, as ``sedifferent`` for the
+default recipe and ``sedifferent-<recipe>`` for the others.
 """
 
 import argparse
@@ -38,8 +39,13 @@ def parse_args():
     return parser.parse_args()
 
 
+def method_name(recipe):
+    return METHOD if recipe == c.pixel_recipe else f'{METHOD}-{recipe}'
+
+
 def train(args, val_dataset):
-    runs_dir = os.path.abspath(os.path.join(args.results, METHOD, 'runs', '+'.join(args.classes)))
+    runs_dir = os.path.abspath(os.path.join(args.results, method_name(args.recipe), 'runs',
+                                            '+'.join(args.classes)))
     command = [sys.executable, 'train.py', '--dataset', os.path.abspath(val_dataset),
                '--classes', *args.classes, '--recipe', args.recipe, '--output_dir', runs_dir,
                '--device', args.device]
@@ -75,7 +81,7 @@ def main():
         print(f"{class_name}: {detector.describe()}")
         for subset in SUBSETS:
             export_subset(detector, roots[subset], class_name,
-                          output_dir(args.results, METHOD, class_name, subset))
+                          output_dir(args.results, method_name(args.recipe), class_name, subset))
 
 
 if __name__ == '__main__':

@@ -6,7 +6,9 @@ runs/
 evaluation/
 inference/
 mlruns/
-results/
-data_splits/
+results*/
+data_splits*/
 logs/
 yolo*.pt
+server_results/
+*.tar.gz

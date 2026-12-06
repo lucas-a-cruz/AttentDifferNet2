@@ -1,7 +1,7 @@
 # Comparação com baselines
 
 Compara o SEDifferNet + head de pixel com métodos não supervisionados do anomalib
-(PatchCore, PaDiM, CFLOW-AD, EfficientAD) e com uma referência supervisionada (YOLOv8-seg
+(PatchCore, PaDiM, CFLOW-AD, EfficientAD; opcionalmente Reverse Distillation e Dinomaly) e com uma referência supervisionada (YOLOv8-seg
 treinado com N defeitos anotados), sob o mesmo protocolo.
 
 ## Protocolo
@@ -52,9 +52,19 @@ DATASET=/caminho/absoluto/insplad-seg bash scripts/run_baselines.sh
 DATASET=/caminho/absoluto/insplad-seg bash scripts/run_baselines.sh anomalib evaluate
 ```
 
-Fases, nesta ordem: `split`, `materialize`, `sedifferent`, `anomalib`, `yolo`, `evaluate`.
-Cada fase grava um log em `logs/<fase>.log`. Variáveis opcionais: `CLASSES`, `REPO_PY`,
-`BASELINES_PY`. O resultado final fica em `results/summary.csv`.
+Fases padrão, nesta ordem: `split`, `materialize`, `sedifferent`, `anomalib`, `yolo`, `evaluate`.
+Fases extras: `postprocess` e `compare` (ver abaixo). Cada fase grava um log em
+`logs/<fase>.log`. O resultado final fica em `results/summary.csv`.
+
+| Variável | Padrão | Efeito |
+|---|---|---|
+| `CLASSES` | 3 classes públicas | classes processadas |
+| `REPO_PY`, `BASELINES_PY` | `.venv*/bin/python` | Python de cada ambiente |
+| `SEED` | 42 | seed do split; outro valor usa `splits_seed<N>/`, `data_splits_seed<N>/` e `results_seed<N>/` |
+| `RECIPE` | `best_per_class` | recipe do SEDifferNet; fora do padrão, o método se chama `sedifferent-<recipe>` |
+| `METHODS` | `patchcore padim cflow efficient_ad` | métodos do anomalib; também `reverse_distillation` e `dinomaly` |
+| `TTA` | 0 | 1 exporta também `<método>+flips` (média dos 4 espelhamentos) |
+| `RESULTS` | `results` ou `results_seed<N>` | pasta dos resultados |
 
 Para acelerar em GPUs grandes:
 
@@ -69,8 +79,26 @@ PARALLEL=1 NUM_WORKERS=8 CUDA_VISIBLE_DEVICES=0 DATASET=/caminho/absoluto/inspla
   aleatória das rotações de treino, então os pesos não são idênticos bit a bit aos de uma
   execução com 0 workers.
 - Em GPU, `cudnn.benchmark` fica ativado.
+- A latência (`seconds_per_image`) só é comparável entre métodos quando cada um roda
+  sozinho na GPU (`PARALLEL=0`, sem outros processos).
 
 Cada script também roda isoladamente (`python -m baselines.<script> --help`).
+
+## Fatores de inferência e testes de significância
+
+```bash
+METHODS="patchcore padim cflow efficient_ad" TTA=1 ... bash scripts/run_baselines.sh anomalib
+... bash scripts/run_baselines.sh postprocess evaluate compare
+```
+
+- `postprocess`: para cada método, escolhe na validação o sigma da gaussiana (por Pixel
+  AUROC) e o score de imagem (score do modelo, máximo ou média do top 1%, por Image AUROC)
+  e grava `<método>+post`. A grade da validação fica em `selection.json`.
+- `TTA=1`: os mapas com 4 espelhamentos exigem o modelo, por isso saem da fase `anomalib`.
+  O padding do SEDifferNet não é aplicado aos baselines.
+- `compare`: bootstrap pareado (1000 reamostragens do holdout, estratificadas por rótulo)
+  das diferenças de cada método para o `sedifferent`, por classe e na média das classes.
+  Grava `results/comparison.csv` com delta, IC de 95% e p-valor bilateral.
 
 ## Observações
 
@@ -79,6 +107,8 @@ Cada script também roda isoladamente (`python -m baselines.<script> --help`).
   escolhidas só na validação, sem alterar o código de `core/`.
 - Os recipes `best_per_class` e `general` de `config.py` foram escolhidos na ablação
   original, cujo split não é este. Para uma comparação sem nenhuma escolha feita fora da
-  validação, use `--recipe baseline` em `run_sedifferent.py`.
+  validação, use `RECIPE=baseline`.
+- O Dinomaly usa a imagem inteira em 448×448 (o padrão do anomalib recorta o centro em
+  392), para o mapa cobrir as mesmas máscaras dos outros métodos.
 - O YOLO usa `last.pt` (épocas fixas), porque com `--shots all` a validação fica sem defeitos.
   O limiar de F1/IoU do YOLO é escolhido em imagens que incluem os defeitos do seu treino.
