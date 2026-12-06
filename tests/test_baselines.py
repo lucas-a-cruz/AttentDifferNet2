@@ -128,3 +128,16 @@ def test_compare_detects_the_better_method(prepared, tmp_path):
     row = rows[(CLASS, 'pixel_auroc')]
     assert float(row['delta']) < 0 and float(row['ci_high']) < 0
     assert ('mean', 'pixel_auroc') in rows
+
+
+def test_other_recipe_reuses_the_image_head(prepared, tmp_path):
+    manifest, _, splits_root = prepared
+    results = tmp_path / 'results'
+    common = ['--classes', CLASS, '--dataset_name', DATASET_NAME, '--splits_root', str(splits_root),
+              '--results', str(results), '--pixel_epochs', '1', '--device', DEVICE]
+    _run('baselines.run_sedifferent', *common, '--image_epochs', '1', '1')
+    out = _run('baselines.run_sedifferent', *common, '--recipe', 'baseline',
+               '--image_head_from', str(results / 'sedifferent' / 'runs'))
+    assert 'image head: using' in out
+    images, _, _, maps, _ = load_outputs(output_dir(results, 'sedifferent-baseline', CLASS, 'holdout'))
+    assert sorted(images) == sorted(manifest['holdout']) and maps.shape[0] == len(images)
