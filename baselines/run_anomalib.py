@@ -40,7 +40,7 @@ MODELS = {
     'patchcore': (Patchcore, dict(max_epochs=1)),
     'padim': (Padim, dict(max_epochs=1)),
     'cflow': (Cflow, dict(max_epochs=50)),
-    'efficient_ad': (EfficientAd, dict(max_epochs=70)),
+    'efficient_ad': (EfficientAd, dict(max_epochs=-1, max_steps=70000)),
     'reverse_distillation': (ReverseDistillation, dict(max_epochs=200)),
     'dinomaly': (Dinomaly, dict(max_epochs=-1, max_steps=5000)),
 }
