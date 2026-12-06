@@ -1,12 +1,14 @@
 """Unsupervised baselines from anomalib under the comparison protocol.
 
     python -m baselines.run_anomalib --classes vari-grip --methods patchcore padim cflow efficient_ad
+    python -m baselines.run_anomalib --classes vari-grip --methods reverse_distillation dinomaly --tta
 
 Each model keeps its anomalib defaults except the input size (448 x 448, the size of
-the SEDifferNet maps). Training uses the ``train`` images of the ``val`` copy, and the
+the SEDifferNet maps; Dinomaly keeps the full image instead of its 392 center crop). Training uses the ``train`` images of the ``val`` copy, and the
 validation images are the only evaluation data the trainer sees. Post-processing is
 disabled so the exported maps are the raw scores: anomalib's normalization clips to
-[0, 1], which would create ties and distort AUROC.
+[0, 1], which would create ties and distort AUROC. With ``--tta`` the same model also
+exports ``<method>+flips``: the mean of the maps of the four mirrored views.
 """
 
 import argparse
@@ -18,7 +20,7 @@ import torch.nn.functional as F
 from anomalib.data import Folder
 from anomalib.data.utils import read_image
 from anomalib.engine import Engine
-from anomalib.models import Cflow, EfficientAd, Padim, Patchcore
+from anomalib.models import Cflow, Dinomaly, EfficientAd, Padim, Patchcore, ReverseDistillation
 from lightning.pytorch import seed_everything
 
 from baselines.common import (IMAGE_EXTENSIONS, SUBSETS, output_dir, relative_image, save_outputs,
@@ -26,22 +28,27 @@ from baselines.common import (IMAGE_EXTENSIONS, SUBSETS, output_dir, relative_im
 
 IMG_SIZE = (448, 448)
 MODELS = {
-    'patchcore': (Patchcore, 1),
-    'padim': (Padim, 1),
-    'cflow': (Cflow, 50),
-    'efficient_ad': (EfficientAd, 70),
+    'patchcore': (Patchcore, dict(max_epochs=1)),
+    'padim': (Padim, dict(max_epochs=1)),
+    'cflow': (Cflow, dict(max_epochs=50)),
+    'efficient_ad': (EfficientAd, dict(max_epochs=70)),
+    'reverse_distillation': (ReverseDistillation, dict(max_epochs=200)),
+    'dinomaly': (Dinomaly, dict(max_epochs=-1, max_steps=5000)),
 }
+DEFAULT_METHODS = ['patchcore', 'padim', 'cflow', 'efficient_ad']
+FLIPS = ((), (-1,), (-2,), (-2, -1))
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--classes', nargs='+', required=True)
-    parser.add_argument('--methods', nargs='+', default=list(MODELS), choices=list(MODELS))
+    parser.add_argument('--methods', nargs='+', default=DEFAULT_METHODS, choices=list(MODELS))
     parser.add_argument('--dataset_name', default='insplad-seg')
     parser.add_argument('--splits_root', default='data_splits')
     parser.add_argument('--results', default='results')
     parser.add_argument('--work_dir', default=os.path.join('results', 'anomalib_work'))
     parser.add_argument('--max_epochs', type=int, default=None, help='overrides the per-model default')
+    parser.add_argument('--tta', action='store_true', help='also export the 4-flip maps')
     parser.add_argument('--batch_size', type=int, default=16)
     parser.add_argument('--num_workers', type=int, default=8)
     parser.add_argument('--seed', type=int, default=42)
@@ -51,7 +58,8 @@ def parse_args():
 
 def build_model(method):
     model_class, _ = MODELS[method]
-    return model_class(pre_processor=model_class.configure_pre_processor(image_size=IMG_SIZE),
+    sizes = dict(crop_size=IMG_SIZE[0]) if method == 'dinomaly' else {}
+    return model_class(pre_processor=model_class.configure_pre_processor(image_size=IMG_SIZE, **sizes),
                        post_processor=False, evaluator=False, visualizer=False)
 
 
@@ -72,23 +80,48 @@ def test_images(class_dir):
                   if name.lower().endswith(IMAGE_EXTENSIONS))
 
 
+def predict(model, image):
+    prediction = model(image)
+    amap = F.interpolate(prediction.anomaly_map.reshape(1, 1, *prediction.anomaly_map.shape[-2:]),
+                         size=IMG_SIZE, mode='bilinear', align_corners=False)
+    return amap[0, 0], float(prediction.pred_score.reshape(-1)[0])
+
+
+def predict_flips(model, image):
+    maps, scores = [], []
+    for dims in FLIPS:
+        amap, score = predict(model, image.flip(dims) if dims else image)
+        maps.append(amap.flip(dims) if dims else amap)
+        scores.append(score)
+    return torch.stack(maps).mean(0), sum(scores) / len(scores)
+
+
+def synchronize(device):
+    if device == 'cuda':
+        torch.cuda.synchronize()
+
+
 @torch.no_grad()
-def export_subset(model, class_dir, out_dir, device):
+def export_subset(model, class_dir, out_dirs, device):
+    """Writes the plain maps to ``out_dirs['plain']`` and, if present, the flip maps to ``out_dirs['flips']``."""
     model.eval().to(device)
     paths = test_images(class_dir)
-    maps, scores = [], []
-    start = time.perf_counter()
-    for path in paths:
-        image = read_image(path, as_tensor=True).unsqueeze(0).to(device)
-        prediction = model(image)
-        amap = F.interpolate(prediction.anomaly_map.reshape(1, 1, *prediction.anomaly_map.shape[-2:]),
-                             size=IMG_SIZE, mode='bilinear', align_corners=False)
-        maps.append(amap[0, 0].cpu().numpy())
-        scores.append(float(prediction.pred_score.reshape(-1)[0]))
-    seconds = (time.perf_counter() - start) / len(paths)
     images = [relative_image(path, class_dir) for path in paths]
     labels = [int(image.split('/')[1] != 'good') for image in images]
-    save_outputs(out_dir, images, labels, scores, maps, seconds)
+    tensors = [read_image(path, as_tensor=True).unsqueeze(0) for path in paths]
+    for variant, out_dir in out_dirs.items():
+        run = predict_flips if variant == 'flips' else predict
+        run(model, tensors[0].to(device))
+        synchronize(device)
+        maps, scores = [], []
+        start = time.perf_counter()
+        for tensor in tensors:
+            amap, score = run(model, tensor.to(device))
+            maps.append(amap.cpu().numpy())
+            scores.append(score)
+        synchronize(device)
+        seconds = (time.perf_counter() - start) / len(paths)
+        save_outputs(out_dir, images, labels, scores, maps, seconds)
 
 
 def run(args, method, class_name):
@@ -96,15 +129,18 @@ def run(args, method, class_name):
     roots = {subset: subset_dataset(args.splits_root, subset, args.dataset_name)
              for subset in SUBSETS}
     model = build_model(method)
-    engine = Engine(max_epochs=args.max_epochs or MODELS[method][1], accelerator=args.device,
+    schedule = dict(max_epochs=args.max_epochs) if args.max_epochs else MODELS[method][1]
+    engine = Engine(**schedule, accelerator=args.device,
                     devices=1, default_root_dir=os.path.join(args.work_dir, method, class_name),
                     logger=False)
     engine.fit(model=model, datamodule=build_datamodule(
         os.path.join(roots['val'], class_name), method, args))
     device = 'cuda' if args.device != 'cpu' and torch.cuda.is_available() else 'cpu'
+    variants = {'plain': method, 'flips': f'{method}+flips'} if args.tta else {'plain': method}
     for subset in SUBSETS:
         export_subset(model, os.path.join(roots[subset], class_name),
-                      output_dir(args.results, method, class_name, subset), device)
+                      {variant: output_dir(args.results, name, class_name, subset)
+                       for variant, name in variants.items()}, device)
 
 
 def main():
