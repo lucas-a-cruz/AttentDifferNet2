@@ -13,7 +13,8 @@ the mean of the maps of the four mirrored views.
 
 anomalib's CFLOW normalizes the likelihoods by the maximum of each batch; with one image
 per batch every map would have its own scale. The CFLOW maps are therefore normalized
-over the whole exported subset, as in the original CFLOW-AD evaluation.
+over the whole exported subset, as in the original CFLOW-AD evaluation, and each image
+is decoded in a single fiber batch (the 64-row chunks only bound training memory).
 ``--from_checkpoint`` skips training and exports from the last checkpoint in ``--work_dir``.
 """
 
@@ -172,6 +173,8 @@ def synchronize(device):
 def export_subset(model, method, class_dir, out_dirs, device):
     """Writes the plain maps to ``out_dirs['plain']`` and, if present, the flip maps to ``out_dirs['flips']``."""
     model.eval().to(device)
+    if method == 'cflow':
+        model.model.fiber_batch_size = 1 << 20
     paths = test_images(class_dir)
     images = [relative_image(path, class_dir) for path in paths]
     labels = [int(image.split('/')[1] != 'good') for image in images]
