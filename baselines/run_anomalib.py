@@ -16,6 +16,8 @@ per batch every map would have its own scale. The CFLOW maps are therefore norma
 over the whole exported subset, as in the original CFLOW-AD evaluation, and each image
 is decoded in a single fiber batch (the 64-row chunks only bound training memory).
 ``--from_checkpoint`` skips training and exports from the last checkpoint in ``--work_dir``.
+``--input_size`` changes the model input (default 448); the maps are still exported at
+448 x 448 and the method is named ``<method>-<size>``.
 """
 
 import argparse
@@ -36,6 +38,7 @@ from baselines.common import (IMAGE_EXTENSIONS, SUBSETS, output_dir, relative_im
                               subset_dataset)
 
 IMG_SIZE = (448, 448)
+DEFAULT_INPUT = 448
 MODELS = {
     'patchcore': (Patchcore, dict(max_epochs=1)),
     'padim': (Padim, dict(max_epochs=1)),
@@ -58,6 +61,7 @@ def parse_args():
     parser.add_argument('--work_dir', default=os.path.join('results', 'anomalib_work'))
     parser.add_argument('--max_epochs', type=int, default=None, help='overrides the per-model default')
     parser.add_argument('--tta', action='store_true', help='also export the 4-flip maps')
+    parser.add_argument('--input_size', type=int, default=DEFAULT_INPUT)
     parser.add_argument('--from_checkpoint', action='store_true',
                         help='skip training and load the last checkpoint of --work_dir')
     parser.add_argument('--batch_size', type=int, default=16)
@@ -67,24 +71,29 @@ def parse_args():
     return parser.parse_args()
 
 
-def model_kwargs(method):
+def method_name(method, input_size):
+    return method if input_size == DEFAULT_INPUT else f'{method}-{input_size}'
+
+
+def model_kwargs(method, input_size):
     model_class, _ = MODELS[method]
-    sizes = dict(crop_size=IMG_SIZE[0]) if method == 'dinomaly' else {}
-    return dict(pre_processor=model_class.configure_pre_processor(image_size=IMG_SIZE, **sizes),
+    sizes = dict(crop_size=input_size) if method == 'dinomaly' else {}
+    return dict(pre_processor=model_class.configure_pre_processor(
+                    image_size=(input_size, input_size), **sizes),
                 post_processor=False, evaluator=False, visualizer=False)
 
 
-def build_model(method):
-    return MODELS[method][0](**model_kwargs(method))
+def build_model(method, input_size):
+    return MODELS[method][0](**model_kwargs(method, input_size))
 
 
-def load_model(method, work_dir):
+def load_model(method, input_size, work_dir):
     checkpoints = glob.glob(os.path.join(work_dir, '**', '*.ckpt'), recursive=True)
     if not checkpoints:
         raise FileNotFoundError(f"no checkpoint under {work_dir}")
     path = max(checkpoints, key=os.path.getmtime)
     print(f"loading {path}")
-    return MODELS[method][0].load_from_checkpoint(path, **model_kwargs(method))
+    return MODELS[method][0].load_from_checkpoint(path, **model_kwargs(method, input_size))
 
 
 def build_datamodule(class_dir, method, args):
@@ -205,18 +214,19 @@ def run(args, method, class_name):
     seed_everything(args.seed, workers=True)
     roots = {subset: subset_dataset(args.splits_root, subset, args.dataset_name)
              for subset in SUBSETS}
-    work_dir = os.path.join(args.work_dir, method, class_name)
+    name = method_name(method, args.input_size)
+    work_dir = os.path.join(args.work_dir, name, class_name)
     if args.from_checkpoint:
-        model = load_model(method, work_dir)
+        model = load_model(method, args.input_size, work_dir)
     else:
-        model = build_model(method)
+        model = build_model(method, args.input_size)
         schedule = dict(max_epochs=args.max_epochs) if args.max_epochs else MODELS[method][1]
         engine = Engine(**schedule, accelerator=args.device, devices=1, default_root_dir=work_dir,
                         logger=False)
         engine.fit(model=model, datamodule=build_datamodule(
             os.path.join(roots['val'], class_name), method, args))
     device = 'cuda' if args.device != 'cpu' and torch.cuda.is_available() else 'cpu'
-    variants = {'plain': method, 'flips': f'{method}+flips'} if args.tta else {'plain': method}
+    variants = {'plain': name, 'flips': f'{name}+flips'} if args.tta else {'plain': name}
     for subset in SUBSETS:
         export_subset(model, method, os.path.join(roots[subset], class_name),
                       {variant: output_dir(args.results, name, class_name, subset)
