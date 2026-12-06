@@ -4,14 +4,22 @@
     python -m baselines.run_anomalib --classes vari-grip --methods reverse_distillation dinomaly --tta
 
 Each model keeps its anomalib defaults except the input size (448 x 448, the size of
-the SEDifferNet maps; Dinomaly keeps the full image instead of its 392 center crop). Training uses the ``train`` images of the ``val`` copy, and the
-validation images are the only evaluation data the trainer sees. Post-processing is
-disabled so the exported maps are the raw scores: anomalib's normalization clips to
-[0, 1], which would create ties and distort AUROC. With ``--tta`` the same model also
-exports ``<method>+flips``: the mean of the maps of the four mirrored views.
+the SEDifferNet maps; Dinomaly keeps the full image instead of its 392 center crop).
+Training uses the ``train`` images of the ``val`` copy, and the validation images are
+the only evaluation data the trainer sees. Post-processing is disabled so the exported
+maps are the raw scores: anomalib's normalization clips to [0, 1], which would create
+ties and distort AUROC. With ``--tta`` the same model also exports ``<method>+flips``:
+the mean of the maps of the four mirrored views.
+
+anomalib's CFLOW normalizes the likelihoods by the maximum of each batch; with one image
+per batch every map would have its own scale. The CFLOW maps are therefore normalized
+over the whole exported subset, as in the original CFLOW-AD evaluation.
+``--from_checkpoint`` skips training and exports from the last checkpoint in ``--work_dir``.
 """
 
 import argparse
+import contextlib
+import glob
 import os
 import time
 
@@ -49,6 +57,8 @@ def parse_args():
     parser.add_argument('--work_dir', default=os.path.join('results', 'anomalib_work'))
     parser.add_argument('--max_epochs', type=int, default=None, help='overrides the per-model default')
     parser.add_argument('--tta', action='store_true', help='also export the 4-flip maps')
+    parser.add_argument('--from_checkpoint', action='store_true',
+                        help='skip training and load the last checkpoint of --work_dir')
     parser.add_argument('--batch_size', type=int, default=16)
     parser.add_argument('--num_workers', type=int, default=8)
     parser.add_argument('--seed', type=int, default=42)
@@ -56,11 +66,24 @@ def parse_args():
     return parser.parse_args()
 
 
-def build_model(method):
+def model_kwargs(method):
     model_class, _ = MODELS[method]
     sizes = dict(crop_size=IMG_SIZE[0]) if method == 'dinomaly' else {}
-    return model_class(pre_processor=model_class.configure_pre_processor(image_size=IMG_SIZE, **sizes),
-                       post_processor=False, evaluator=False, visualizer=False)
+    return dict(pre_processor=model_class.configure_pre_processor(image_size=IMG_SIZE, **sizes),
+                post_processor=False, evaluator=False, visualizer=False)
+
+
+def build_model(method):
+    return MODELS[method][0](**model_kwargs(method))
+
+
+def load_model(method, work_dir):
+    checkpoints = glob.glob(os.path.join(work_dir, '**', '*.ckpt'), recursive=True)
+    if not checkpoints:
+        raise FileNotFoundError(f"no checkpoint under {work_dir}")
+    path = max(checkpoints, key=os.path.getmtime)
+    print(f"loading {path}")
+    return MODELS[method][0].load_from_checkpoint(path, **model_kwargs(method))
 
 
 def build_datamodule(class_dir, method, args):
@@ -96,13 +119,57 @@ def predict_flips(model, image):
     return torch.stack(maps).mean(0), sum(scores) / len(scores)
 
 
+class CflowCohort:
+    """Captures the CFLOW log-likelihoods and normalizes them over every captured image."""
+
+    def __init__(self, model):
+        self.generator = model.model.anomaly_map_generator
+        self.records = []
+
+    def __enter__(self):
+        def capture(distribution, height, width, image_size):
+            self.records.append(([d.float().cpu() for d in distribution], height, width,
+                                 tuple(image_size)))
+            return torch.zeros(1, *image_size, device=distribution[0].device)
+
+        self.generator.forward = capture
+        return self
+
+    def __exit__(self, *exc):
+        del self.generator.forward
+
+    def maps(self):
+        n_layers = len(self.records[0][0])
+        layer_max = [max(float(r[0][l].max()) for r in self.records) for l in range(n_layers)]
+        maps = []
+        for distribution, height, width, size in self.records:
+            total = torch.zeros(size)
+            for l, d in enumerate(distribution):
+                layer = torch.exp(d - layer_max[l]).reshape(1, 1, height[l], width[l])
+                total += F.interpolate(layer, size=size, mode='bilinear', align_corners=True)[0, 0]
+            maps.append(total)
+        top = max(float(m.max()) for m in maps)
+        return [top - m for m in maps]
+
+
+def merge_views(view_maps, n_views):
+    """Average the maps of the ``n_views`` consecutive views of each image, undoing the flips."""
+    merged = []
+    for i in range(0, len(view_maps), n_views):
+        views = [m.flip(dims) if dims else m for m, dims in zip(view_maps[i:i + n_views], FLIPS)]
+        amap = F.interpolate(torch.stack(views).mean(0)[None, None], size=IMG_SIZE,
+                             mode='bilinear', align_corners=False)[0, 0]
+        merged.append(amap)
+    return merged
+
+
 def synchronize(device):
     if device == 'cuda':
         torch.cuda.synchronize()
 
 
 @torch.no_grad()
-def export_subset(model, class_dir, out_dirs, device):
+def export_subset(model, method, class_dir, out_dirs, device):
     """Writes the plain maps to ``out_dirs['plain']`` and, if present, the flip maps to ``out_dirs['flips']``."""
     model.eval().to(device)
     paths = test_images(class_dir)
@@ -111,34 +178,44 @@ def export_subset(model, class_dir, out_dirs, device):
     tensors = [read_image(path, as_tensor=True).unsqueeze(0) for path in paths]
     for variant, out_dir in out_dirs.items():
         run = predict_flips if variant == 'flips' else predict
-        run(model, tensors[0].to(device))
-        synchronize(device)
-        maps, scores = [], []
-        start = time.perf_counter()
-        for tensor in tensors:
-            amap, score = run(model, tensor.to(device))
-            maps.append(amap.cpu().numpy())
-            scores.append(score)
-        synchronize(device)
-        seconds = (time.perf_counter() - start) / len(paths)
-        save_outputs(out_dir, images, labels, scores, maps, seconds)
+        cohort = CflowCohort(model) if method == 'cflow' else contextlib.nullcontext()
+        with cohort:
+            run(model, tensors[0].to(device))
+            synchronize(device)
+            if method == 'cflow':
+                cohort.records.clear()
+            maps, scores = [], []
+            start = time.perf_counter()
+            for tensor in tensors:
+                amap, score = run(model, tensor.to(device))
+                maps.append(amap.cpu())
+                scores.append(score)
+            synchronize(device)
+            seconds = (time.perf_counter() - start) / len(paths)
+        if method == 'cflow':
+            maps = merge_views(cohort.maps(), len(FLIPS) if variant == 'flips' else 1)
+            scores = [float(m.max()) for m in maps]
+        save_outputs(out_dir, images, labels, scores, [m.numpy() for m in maps], seconds)
 
 
 def run(args, method, class_name):
     seed_everything(args.seed, workers=True)
     roots = {subset: subset_dataset(args.splits_root, subset, args.dataset_name)
              for subset in SUBSETS}
-    model = build_model(method)
-    schedule = dict(max_epochs=args.max_epochs) if args.max_epochs else MODELS[method][1]
-    engine = Engine(**schedule, accelerator=args.device,
-                    devices=1, default_root_dir=os.path.join(args.work_dir, method, class_name),
-                    logger=False)
-    engine.fit(model=model, datamodule=build_datamodule(
-        os.path.join(roots['val'], class_name), method, args))
+    work_dir = os.path.join(args.work_dir, method, class_name)
+    if args.from_checkpoint:
+        model = load_model(method, work_dir)
+    else:
+        model = build_model(method)
+        schedule = dict(max_epochs=args.max_epochs) if args.max_epochs else MODELS[method][1]
+        engine = Engine(**schedule, accelerator=args.device, devices=1, default_root_dir=work_dir,
+                        logger=False)
+        engine.fit(model=model, datamodule=build_datamodule(
+            os.path.join(roots['val'], class_name), method, args))
     device = 'cuda' if args.device != 'cpu' and torch.cuda.is_available() else 'cpu'
     variants = {'plain': method, 'flips': f'{method}+flips'} if args.tta else {'plain': method}
     for subset in SUBSETS:
-        export_subset(model, os.path.join(roots[subset], class_name),
+        export_subset(model, method, os.path.join(roots[subset], class_name),
                       {variant: output_dir(args.results, name, class_name, subset)
                        for variant, name in variants.items()}, device)
 
