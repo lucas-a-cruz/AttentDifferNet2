@@ -12,6 +12,7 @@ import torch
 
 from baselines.common import SUBSETS, load_outputs, output_dir, save_outputs, subset_dataset
 from baselines.evaluate_maps import load_masks
+from baselines.levels import save_levels
 from baselines.make_split import make_manifest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -114,6 +115,25 @@ def test_postprocess_selects_on_validation(prepared, tmp_path):
     for subset in SUBSETS:
         images, _, _, maps, _ = load_outputs(output_dir(results, 'noisy+post', CLASS, subset))
         assert images == manifest[subset] and maps.shape[0] == len(images)
+
+
+def test_postprocess_chooses_the_informative_level(prepared, tmp_path):
+    manifest, _, splits_root = prepared
+    results = tmp_path / 'results'
+    _save_noisy_maps(results, 'levels', manifest, splits_root, noise=1.0, seed=0, signal=0.0)
+    rng = np.random.default_rng(1)
+    for subset in SUBSETS:
+        masks = load_masks(subset_dataset(splits_root, subset, DATASET_NAME), CLASS, manifest[subset])
+        signal = [mask.reshape(112, 4, 112, 4).mean(axis=(1, 3)) for mask in masks]
+        levels = [[s + 0.1 * rng.standard_normal(s.shape), rng.standard_normal((56, 56))]
+                  for s in signal]
+        save_levels(output_dir(results, 'levels', CLASS, subset), levels,
+                    dict(modes=['raw', 'per_level_std'], mean=[0.0, 0.0], std=[1.0, 1.0]))
+    _run('baselines.postprocess_maps', '--dataset_name', DATASET_NAME, '--results', str(results),
+         '--splits_root', str(splits_root), '--device', 'cpu')
+    selection = json.loads((results / 'levels+post' / CLASS / 'selection.json').read_text())
+    assert selection['levels'] == [0]
+    assert len(selection['validation_grid']) == (1 + 2 * 3 * 2) * 5
 
 
 def test_select_variant_keeps_the_best_validation_variant(prepared, tmp_path):

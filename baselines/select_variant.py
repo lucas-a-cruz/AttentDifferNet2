@@ -3,10 +3,11 @@
     python -m baselines.select_variant --methods patchcore cflow
 
 The candidates are the post-processed exports of a method (``<method>+post``,
-``<method>+flips+post``, ``<method>+reflect+post``, ...), so padding, flip TTA, sigma and
-image score are all chosen on the validation, as in the SEDifferNet recipe. Ties are broken
-by validation Image AUROC. The chosen outputs are linked into ``<method>+best`` and the
-choice is recorded in ``<results>/<method>+best/<class>/selection.json``.
+``<method>+hflip+post``, ``<method>+reflect+flips+post``, ...), so padding, TTA, levels,
+aggregation, upsampling, sigma and image score are all chosen on the validation, as in the
+SEDifferNet recipe. Ties are broken by validation Image AUROC. The chosen outputs are
+linked into ``<method>+best`` and the choice is recorded in
+``<results>/<method>+best/<class>/selection.json``.
 """
 
 import argparse
@@ -20,7 +21,7 @@ from baselines.evaluate_maps import subfolders
 from baselines.postprocess_maps import SUFFIX as POST
 
 BEST = '+best'
-VARIANT = r'(\+(flips|reflect|replicate|reflect\+flips|replicate\+flips))?'
+VARIANT = r'(\+((reflect|replicate)(\+(hflip|flips))?|hflip|flips))?'
 
 
 def parse_args():
@@ -40,8 +41,8 @@ def candidates(results, method):
 def validation_score(results, candidate, class_name):
     with open(os.path.join(results, candidate, class_name, 'selection.json'), encoding='utf-8') as fh:
         selection = json.load(fh)
-    grid = selection['validation_grid'][str(selection['sigma'])]
-    return grid['pixel_auroc'], grid[f"image_auroc_{selection['image_score']}"]
+    return (selection['validation_pixel_auroc'],
+            selection['validation_image_auroc'][selection['image_score']])
 
 
 def select(results, method, class_name, names):

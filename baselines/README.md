@@ -64,7 +64,7 @@ Fases extras: `postprocess`, `select` e `compare` (ver abaixo). Cada fase grava 
 | `RECIPE` | `best_per_class` | recipe do SEDifferNet; fora do padrão, o método se chama `sedifferent-<recipe>` |
 | `METHODS` | `patchcore padim cflow efficient_ad` | métodos do anomalib; também `reverse_distillation` e `dinomaly` |
 | `TTA` | 0 | 1 exporta também `<método>+flips` (média dos 4 espelhamentos) |
-| `VARIANTS` | vazio | variantes de inferência exportadas: `plain flips reflect replicate reflect+flips replicate+flips` |
+| `VARIANTS` | vazio | variantes de inferência exportadas: `plain hflip flips reflect replicate` e `reflect`/`replicate` com `+hflip` ou `+flips` |
 | `FROM_CHECKPOINT` | 0 | 1 pula o treino e exporta do último checkpoint em `anomalib_work` |
 | `RESULTS` | `results` ou `results_seed<N>` | pasta dos resultados |
 
@@ -89,25 +89,33 @@ Cada script também roda isoladamente (`python -m baselines.<script> --help`).
 ## Fatores de inferência e testes de significância
 
 ```bash
-METHODS="patchcore padim cflow efficient_ad" TTA=1 ... bash scripts/run_baselines.sh anomalib
-METHODS="patchcore cflow" FROM_CHECKPOINT=1 VARIANTS="reflect replicate reflect+flips replicate+flips" \
-    ... bash scripts/run_baselines.sh anomalib
+ALL_VARIANTS="plain hflip flips reflect replicate reflect+hflip reflect+flips replicate+hflip replicate+flips"
+METHODS="patchcore padim cflow efficient_ad reverse_distillation dinomaly" FROM_CHECKPOINT=1 \
+    VARIANTS="$ALL_VARIANTS" ... bash scripts/run_baselines.sh anomalib
 ... bash scripts/run_baselines.sh postprocess select evaluate compare
 ```
 
-Os fatores de inferência do recipe do SEDifferNet também valem para os baselines:
+Os baselines recebem os fatores de inferência do recipe do SEDifferNet que não dependem
+da arquitetura dele, escolhidos na validação da mesma forma:
 
-- TTA (*test-time augmentation*): o mesmo modelo processa a imagem original e as versões
-  espelhadas na horizontal, na vertical e nas duas direções; os mapas são desespelhados e
-  promediados. `TTA=1` exporta `<método>+flips`.
-- Padding: a entrada do modelo ganha `--pad` pixels (112 por padrão) em cada borda, por
-  reflexão (`reflect`) ou repetição (`replicate`), e a borda correspondente é cortada do
-  mapa. Variantes `<método>+reflect`, `<método>+replicate` e as mesmas com `+flips`.
-  O PaDiM ajusta uma gaussiana por posição e não aceita outro tamanho de entrada, então
-  fica sem padding.
-- `postprocess`: para cada variante, escolhe na validação o sigma da gaussiana (por Pixel
-  AUROC) e o score de imagem (score do modelo, máximo ou média do top 1%, por Image AUROC)
-  e grava `<variante>+post`. A grade da validação fica em `selection.json`.
+| Fator | SEDifferNet | Baselines |
+|---|---|---|
+| Padding | 112 px, `reflect`/`replicate` | igual (múltiplo do maior stride: 128 no CFLOW); o PaDiM não aceita outro tamanho de entrada |
+| TTA | nenhum, `hflip` ou `flips` | igual |
+| Níveis somados | subconjuntos de L1/L2/L3 | subconjuntos dos níveis do método: 3 camadas (CFLOW, RD), 2 grupos (Dinomaly), mapas student-teacher e autoencoder (EfficientAD); PatchCore e PaDiM têm um |
+| `score_mode` | `raw`, `per_level_std`, `cflow_original` | `raw` e `per_level_std` em todos os multinível; `cflow_original` no CFLOW; `quantile` (normalização do anomalib) no EfficientAD |
+| `align_corners` | sim/não | sim/não no upsampling dos níveis |
+| Sigma | 0, 2, 4, 8, 12 | igual |
+| Score da imagem | máximo ou top 1% | score do modelo, máximo ou top 1% |
+| Variantes de treino (featnorm, clamp) | 5 | não se aplicam (específicas do fluxo do SEDifferNet) |
+
+- `anomalib`: cada variante (`<método>+<variante>`) grava o mapa final do método e o mapa
+  nativo de cada nível (`levels.npz`, já sem a borda do padding e com o TTA), com as
+  médias/desvios por nível nas imagens de treino para o `per_level_std` (`levels.json`).
+- `postprocess`: para cada variante, escolhe na validação, por Pixel AUROC, a combinação de
+  mapa (o do próprio método ou níveis x `score_mode` x `align_corners`) e sigma; depois o
+  score da imagem por Image AUROC. Grava `<variante>+post`; a grade fica em `selection.json`.
+  Roda em GPU quando disponível.
 - `select`: por classe, escolhe a variante `+post` de maior Pixel AUROC na validação
   (empate: Image AUROC) e a liga em `<método>+best`, como o recipe `best_per_class`.
 - `compare`: bootstrap pareado (1000 reamostragens do holdout, estratificadas por rótulo)

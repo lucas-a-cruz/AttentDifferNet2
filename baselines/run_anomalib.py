@@ -3,7 +3,7 @@
     python -m baselines.run_anomalib --classes vari-grip --methods patchcore padim cflow efficient_ad
     python -m baselines.run_anomalib --classes vari-grip --methods reverse_distillation dinomaly --tta
     python -m baselines.run_anomalib --classes vari-grip --methods patchcore --from_checkpoint \\
-        --variants reflect replicate reflect+flips replicate+flips
+        --variants hflip reflect replicate reflect+hflip reflect+flips replicate+hflip replicate+flips
 
 Each model keeps its anomalib defaults except the input size (448 x 448, the size of
 the SEDifferNet maps; Dinomaly keeps the full image instead of its 392 center crop).
@@ -14,10 +14,14 @@ ties and distort AUROC. With ``--tta`` the same model also exports ``<method>+fl
 the mean of the maps of the four mirrored views.
 
 ``--variants`` chooses the inference variants to export, as in the SEDifferNet recipe:
-``plain``, ``flips`` and the padded ``reflect``/``replicate`` (``--pad`` pixels on each
-side of the model input, cropped from the map), alone or with ``+flips``. Each variant
-other than ``plain`` is written to ``<method>+<variant>``. PaDiM fits one Gaussian per
-feature position, so its input size is fixed and it has no padded variants.
+``plain``, the TTA ``hflip`` (original and horizontal mirror) and ``flips`` (four mirrored
+views), and the padded ``reflect``/``replicate`` (``--pad`` pixels on each side of the model
+input, rounded up to a multiple of the coarsest feature stride and cropped from the map),
+alone or with ``+hflip``/``+flips``. Each variant other than
+``plain`` is written to ``<method>+<variant>``. PaDiM fits one Gaussian per feature
+position, so its input size is fixed and it has no padded variants. Every export also
+keeps the native map of each feature level (``baselines/levels.py``), from which
+``postprocess_maps.py`` chooses the levels, their aggregation and the upsampling.
 
 anomalib's CFLOW normalizes the likelihoods by the maximum of each batch; with one image
 per batch every map would have its own scale. The CFLOW maps are therefore normalized
@@ -44,6 +48,7 @@ from lightning.pytorch import seed_everything
 
 from baselines.common import (IMAGE_EXTENSIONS, SUBSETS, output_dir, relative_image, save_outputs,
                               subset_dataset)
+from baselines.levels import save_levels
 
 IMG_SIZE = (448, 448)
 DEFAULT_INPUT = 448
@@ -56,10 +61,21 @@ MODELS = {
     'dinomaly': (Dinomaly, dict(max_epochs=-1, max_steps=5000)),
 }
 DEFAULT_METHODS = ['patchcore', 'padim', 'cflow', 'efficient_ad']
-FLIPS = ((), (-1,), (-2,), (-2, -1))
+TTA_VIEWS = {'none': ((),), 'hflip': ((), (-1,)), 'flips': ((), (-1,), (-2,), (-2, -1))}
 PAD_MODES = ('reflect', 'replicate')
-VARIANTS = ('plain', 'flips') + PAD_MODES + tuple(f'{mode}+flips' for mode in PAD_MODES)
+VARIANTS = ('plain', 'hflip', 'flips') + PAD_MODES + tuple(
+    f'{mode}+{tta}' for mode in PAD_MODES for tta in ('hflip', 'flips'))
 FIXED_SIZE = ('padim',)
+FEATURE_STRIDE = {'cflow': 32, 'dinomaly': 14}
+DEFAULT_STRIDE = 16
+LEVEL_MODES = {
+    'patchcore': ('raw',),
+    'padim': ('raw',),
+    'cflow': ('raw', 'per_level_std', 'cflow_original'),
+    'efficient_ad': ('raw', 'per_level_std', 'quantile'),
+    'reverse_distillation': ('raw', 'per_level_std'),
+    'dinomaly': ('raw', 'per_level_std'),
+}
 
 
 def parse_args():
@@ -75,7 +91,7 @@ def parse_args():
     parser.add_argument('--variants', nargs='+', default=None, choices=VARIANTS,
                         help="default: plain, plus flips with --tta")
     parser.add_argument('--pad', type=int, default=112, help='padding of the padded variants, in '
-                        'model input pixels (a multiple of the feature stride)')
+                        'model input pixels; rounded up to a multiple of the coarsest feature stride')
     parser.add_argument('--input_size', type=int, default=DEFAULT_INPUT)
     parser.add_argument('--from_checkpoint', action='store_true',
                         help='skip training and load the last checkpoint of --work_dir')
@@ -128,6 +144,12 @@ def test_images(class_dir):
                   if name.lower().endswith(IMAGE_EXTENSIONS))
 
 
+def aligned_pad(method, pad):
+    """Padding rounded up so that the border covers whole cells of every feature level."""
+    stride = FEATURE_STRIDE.get(method, DEFAULT_STRIDE)
+    return -(-pad // stride) * stride
+
+
 def crop_border(amap, pad, input_side):
     border = round(pad * amap.shape[-1] / input_side)
     return amap[..., border:amap.shape[-2] - border, border:amap.shape[-1] - border] if border else amap
@@ -147,25 +169,35 @@ def map_size(model, method, size):
         generator.image_size = original
 
 
-def predict(model, method, image, pad=0, pad_mode='reflect'):
+def unflip(tensor, dims):
+    return tensor.flip(dims) if dims else tensor
+
+
+def predict(model, method, image, capture, pad=0, pad_mode='reflect'):
+    """Final map, model score and native level maps of one view, without the padded border."""
     batch = model.pre_processor(image)
     if pad:
         batch = F.pad(batch, (pad,) * 4, mode=pad_mode)
     with map_size(model, method, batch.shape[-2:]):
         prediction = model.model(batch)
+    side = batch.shape[-1]
     amap = prediction.anomaly_map.reshape(1, 1, *prediction.anomaly_map.shape[-2:])
-    amap = F.interpolate(crop_border(amap, pad, batch.shape[-1]), size=IMG_SIZE, mode='bilinear',
+    amap = F.interpolate(crop_border(amap, pad, side), size=IMG_SIZE, mode='bilinear',
                          align_corners=False)
-    return amap[0, 0], float(prediction.pred_score.reshape(-1)[0])
+    levels = [crop_border(level, pad, side).float().cpu() for level in capture.pop()]
+    return amap[0, 0], float(prediction.pred_score.reshape(-1)[0]), levels
 
 
-def predict_flips(model, method, image, **padding):
-    maps, scores = [], []
-    for dims in FLIPS:
-        amap, score = predict(model, method, image.flip(dims) if dims else image, **padding)
-        maps.append(amap.flip(dims) if dims else amap)
+def predict_views(model, method, image, views, capture, **padding):
+    """Mean over the mirrored ``views`` of the final map, the score and each level map."""
+    maps, scores, levels = [], [], []
+    for dims in views:
+        amap, score, view_levels = predict(model, method, unflip(image, dims), capture, **padding)
+        maps.append(unflip(amap, dims))
         scores.append(score)
-    return torch.stack(maps).mean(0), sum(scores) / len(scores)
+        levels.append([unflip(level, dims) for level in view_levels])
+    return (torch.stack(maps).mean(0), sum(scores) / len(scores),
+            [torch.stack(level).mean(0) for level in zip(*levels)])
 
 
 class CflowCohort:
@@ -200,15 +232,144 @@ class CflowCohort:
         top = max(float(m.max()) for m in maps)
         return [top - m for m in maps]
 
+    def levels(self):
+        """Per-channel NLL of each layer of the last capture."""
+        distribution, height, width, _ = self.records[-1]
+        return [-d.reshape(h, w) for d, h, w in zip(distribution, height, width)]
 
-def merge_views(view_maps, n_views, pad, input_side):
-    """Average the maps of the ``n_views`` consecutive views of each image, undoing the flips."""
+
+def cosine_distances(source, target):
+    return [1 - F.cosine_similarity(s, t)[0] for s, t in zip(source, target)]
+
+
+class LevelCapture:
+    """Native-resolution map of each feature level of the last forward pass.
+
+    One level for PatchCore (nearest-neighbour distances) and PaDiM (Mahalanobis
+    distances), one per layer for CFLOW (per-channel NLL) and Reverse Distillation,
+    one per layer group for Dinomaly (1 - cosine) and the student-teacher and
+    student-autoencoder maps for EfficientAD, before any upsampling or blur.
+    """
+
+    def __init__(self, model, method, cohort=None):
+        self.net, self.method, self.cohort = model.model, method, cohort
+        self.levels, self.patched = None, []
+
+    def patch(self, owner, name, make):
+        setattr(owner, name, make(getattr(owner, name)))
+        self.patched.append((owner, name))
+
+    def __enter__(self):
+        net, capture = self.net, self
+
+        def patchcore(forward):
+            def wrapped(patch_scores, *args):
+                capture.levels = [patch_scores[0, 0]]
+                return forward(patch_scores, *args)
+            return wrapped
+
+        def padim(compute_distance):
+            def wrapped(*args, **kwargs):
+                distances = compute_distance(*args, **kwargs)
+                capture.levels = [distances[0, 0]]
+                return distances
+            return wrapped
+
+        def feature_pairs(compute):
+            def wrapped(source, target, *args, **kwargs):
+                capture.levels = cosine_distances(source, target)
+                return compute(source, target, *args, **kwargs)
+            return wrapped
+
+        def efficient_ad(compute_maps):
+            def wrapped(batch, student, distance, *args, **kwargs):
+                result = compute_maps(batch, student, distance, *args, **kwargs)
+                autoencoder = (outputs['ae'] - student[:, net.teacher_out_channels:]) ** 2
+                maps = [distance.mean(1), autoencoder.mean(1)]
+                capture.levels = [F.pad(m, (4,) * 4)[0] if net.pad_maps else m[0] for m in maps]
+                return result
+            return wrapped
+
+        if self.method == 'patchcore':
+            self.patch(net.anomaly_map_generator, 'forward', patchcore)
+        elif self.method == 'padim':
+            self.patch(net.anomaly_map_generator, 'compute_distance', padim)
+        elif self.method == 'reverse_distillation':
+            self.patch(net.anomaly_map_generator, 'forward', feature_pairs)
+        elif self.method == 'dinomaly':
+            self.patch(net, 'calculate_anomaly_maps', feature_pairs)
+        elif self.method == 'efficient_ad':
+            outputs = {}
+            hook = net.ae.register_forward_hook(lambda module, inputs, out: outputs.update(ae=out))
+            self.patched.append((hook, None))
+            self.patch(net, 'compute_maps', efficient_ad)
+        return self
+
+    def __exit__(self, *exc):
+        for owner, name in reversed(self.patched):
+            if name is None:
+                owner.remove()
+            else:
+                delattr(owner, name)
+        self.patched = []
+
+    def pop(self):
+        if self.method == 'cflow':
+            return self.cohort.levels()
+        levels, self.levels = self.levels, None
+        return levels
+
+
+def level_info(model, method):
+    """Aggregation modes of the method and the constants they need, besides the training stats."""
+    info = dict(modes=list(LEVEL_MODES[method]))
+    if method == 'efficient_ad':
+        q = model.model.quantiles
+        info['quantiles'] = [[q['qa_st'].item(), q['qb_st'].item()],
+                             [q['qa_ae'].item(), q['qb_ae'].item()]]
+    return info
+
+
+def exporting(model, method):
+    """Context of an export pass: the CFLOW cohort (or ``None``) and the level capture."""
+    stack = contextlib.ExitStack()
+    cohort = stack.enter_context(CflowCohort(model)) if method == 'cflow' else None
+    return stack, cohort, stack.enter_context(LevelCapture(model, method, cohort))
+
+
+@torch.no_grad()
+def training_level_stats(model, method, class_dir, padding, device):
+    """Scalar mean/std of each level over the training images, without TTA (``per_level_std``)."""
+    model.eval().to(device)
+    train_dir = os.path.join(class_dir, 'train', 'good')
+    paths = sorted(os.path.join(train_dir, name) for name in os.listdir(train_dir)
+                   if name.lower().endswith(IMAGE_EXTENSIONS))
+    sums = squares = None
+    count = 0
+    stack, _, capture = exporting(model, method)
+    with stack:
+        for path in paths:
+            image = read_image(path, as_tensor=True).unsqueeze(0).to(device)
+            levels = [level.double() for level in predict(model, method, image, capture, **padding)[2]]
+            level_sums = [float(level.sum()) for level in levels]
+            level_squares = [float((level ** 2).sum()) for level in levels]
+            sums = level_sums if sums is None else [a + b for a, b in zip(sums, level_sums)]
+            squares = level_squares if squares is None else [a + b for a, b in zip(squares, level_squares)]
+            count += 1
+    sizes = [level.numel() for level in levels]
+    mean = [s / (count * n) for s, n in zip(sums, sizes)]
+    std = [max(q / (count * n) - m ** 2, 0.0) ** 0.5 for q, n, m in zip(squares, sizes, mean)]
+    return dict(mean=mean, std=std)
+
+
+def merge_views(view_maps, views, pad, input_side):
+    """Average the maps of the consecutive ``views`` of each image, undoing the flips."""
     merged = []
-    for i in range(0, len(view_maps), n_views):
-        views = [crop_border(m, pad, input_side) for m in view_maps[i:i + n_views]]
-        views = [m.flip(dims) if dims else m for m, dims in zip(views, FLIPS)]
-        amap = F.interpolate(torch.stack(views).mean(0)[None, None], size=IMG_SIZE,
-                             mode='bilinear', align_corners=False)[0, 0]
+    for i in range(0, len(view_maps), len(views)):
+        crops = [crop_border(m, pad, input_side) for m in view_maps[i:i + len(views)]]
+        amap = F.interpolate(torch.stack([unflip(m, dims) for m, dims in zip(crops, views)])
+                             .mean(0)[None, None], size=IMG_SIZE, mode='bilinear',
+                             align_corners=False)[0, 0]
         merged.append(amap)
     return merged
 
@@ -218,44 +379,44 @@ def synchronize(device):
         torch.cuda.synchronize()
 
 
-def variant_padding(variant, pad):
-    mode = variant.split('+')[0]
-    return dict(pad=pad, pad_mode=mode) if mode in PAD_MODES else dict(pad=0)
+def parse_variant(variant, pad):
+    """``(padding kwargs, views)`` of a variant such as ``reflect+hflip``."""
+    parts = variant.split('+')
+    padding = dict(pad=pad, pad_mode=parts[0]) if parts[0] in PAD_MODES else dict(pad=0)
+    return padding, TTA_VIEWS.get(parts[-1], TTA_VIEWS['none'])
 
 
 @torch.no_grad()
-def export_subset(model, method, class_dir, out_dirs, device, pad, input_size):
+def export_subset(model, method, class_dir, out_dirs, device, pad, input_size, infos):
     """Writes the maps of each variant in ``out_dirs`` (variant -> folder)."""
     model.eval().to(device)
-    if method == 'cflow':
-        model.model.fiber_batch_size = 1 << 20
     paths = test_images(class_dir)
     images = [relative_image(path, class_dir) for path in paths]
     labels = [int(image.split('/')[1] != 'good') for image in images]
     tensors = [read_image(path, as_tensor=True).unsqueeze(0) for path in paths]
     for variant, out_dir in out_dirs.items():
-        flips = variant.endswith('flips')
-        padding = variant_padding(variant, pad)
-        run = predict_flips if flips else predict
-        cohort = CflowCohort(model) if method == 'cflow' else contextlib.nullcontext()
-        with cohort:
-            run(model, method, tensors[0].to(device), **padding)
+        padding, views = parse_variant(variant, pad)
+        stack, cohort, capture = exporting(model, method)
+        with stack:
+            predict_views(model, method, tensors[0].to(device), views, capture, **padding)
             synchronize(device)
-            if method == 'cflow':
+            if cohort:
                 cohort.records.clear()
-            maps, scores = [], []
+            maps, scores, levels = [], [], []
             start = time.perf_counter()
             for tensor in tensors:
-                amap, score = run(model, method, tensor.to(device), **padding)
+                amap, score, image_levels = predict_views(model, method, tensor.to(device), views,
+                                                          capture, **padding)
                 maps.append(amap.cpu())
                 scores.append(score)
+                levels.append(image_levels)
             synchronize(device)
             seconds = (time.perf_counter() - start) / len(paths)
-        if method == 'cflow':
-            maps = merge_views(cohort.maps(), len(FLIPS) if flips else 1, padding['pad'],
-                               input_size + 2 * padding['pad'])
+        if cohort:
+            maps = merge_views(cohort.maps(), views, padding['pad'], input_size + 2 * padding['pad'])
             scores = [float(m.max()) for m in maps]
         save_outputs(out_dir, images, labels, scores, [m.numpy() for m in maps], seconds)
+        save_levels(out_dir, levels, infos[variant])
 
 
 def export_variants(args, method):
@@ -266,6 +427,22 @@ def export_variants(args, method):
             print(f"{method}: fixed input size, skipping {' '.join(skipped)}")
         variants = [v for v in variants if v not in skipped]
     return variants
+
+
+def variant_infos(model, method, variants, class_dir, pad, device):
+    """``levels.json`` content of each variant; the training stats depend only on the padding."""
+    base = level_info(model, method)
+    if 'per_level_std' not in base['modes']:
+        return {variant: base for variant in variants}
+    stats = {}
+    infos = {}
+    for variant in variants:
+        padding, _ = parse_variant(variant, pad)
+        key = padding.get('pad_mode', 'none')
+        if key not in stats:
+            stats[key] = training_level_stats(model, method, class_dir, padding, device)
+        infos[variant] = dict(base, **stats[key])
+    return infos
 
 
 def run(args, method, class_name):
@@ -284,12 +461,16 @@ def run(args, method, class_name):
         engine.fit(model=model, datamodule=build_datamodule(
             os.path.join(roots['val'], class_name), method, args))
     device = 'cuda' if args.device != 'cpu' and torch.cuda.is_available() else 'cpu'
+    if method == 'cflow':
+        model.model.fiber_batch_size = 1 << 20
     names = {v: name if v == 'plain' else f'{name}+{v}' for v in export_variants(args, method)}
+    pad = aligned_pad(method, args.pad)
+    infos = variant_infos(model, method, names, os.path.join(roots['val'], class_name), pad, device)
     for subset in SUBSETS:
         export_subset(model, method, os.path.join(roots[subset], class_name),
                       {variant: output_dir(args.results, variant_name, class_name, subset)
                        for variant, variant_name in names.items()},
-                      device, args.pad, args.input_size)
+                      device, pad, args.input_size, infos)
 
 
 def main():
