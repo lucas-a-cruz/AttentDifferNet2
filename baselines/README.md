@@ -1,7 +1,8 @@
 # Comparação com baselines
 
 Compara o SEDifferNet + head de pixel com métodos não supervisionados do anomalib
-(PatchCore, PaDiM, CFLOW-AD, EfficientAD; opcionalmente Reverse Distillation e Dinomaly) e com uma referência supervisionada (YOLOv8-seg
+(PatchCore, PaDiM, CFLOW-AD, EfficientAD; opcionalmente Reverse Distillation e Dinomaly), com o
+RD++ (código oficial em `baselines/rdpp/`) e com uma referência supervisionada (YOLOv8-seg
 treinado com N defeitos anotados), sob o mesmo protocolo.
 
 ## Protocolo
@@ -53,7 +54,7 @@ DATASET=/caminho/absoluto/insplad-seg bash scripts/run_baselines.sh anomalib eva
 ```
 
 Fases padrão, nesta ordem: `split`, `materialize`, `sedifferent`, `anomalib`, `yolo`, `evaluate`.
-Fases extras: `postprocess`, `select` e `compare` (ver abaixo). Cada fase grava um log em
+Fases extras: `rdpp`, `postprocess`, `select` e `compare` (ver abaixo). Cada fase grava um log em
 `logs/<fase>.log`. O resultado final fica em `results/summary.csv`.
 
 | Variável | Padrão | Efeito |
@@ -132,5 +133,9 @@ da arquitetura dele, escolhidos na validação da mesma forma:
   validação, use `RECIPE=baseline`.
 - O Dinomaly usa a imagem inteira em 448×448 (o padrão do anomalib recorta o centro em
   392), para o mapa cobrir as mesmas máscaras dos outros métodos.
+- O RD++ (`run_rdpp.py`, fase `rdpp`) segue o código oficial, com duas diferenças: entrada
+  de 448 px (o tamanho do ruído simplex e o sigma escalam com ela) e escolha da época pela
+  média de Image AUROC, Pixel AUROC e AUPRO na validação, a cada 5 épocas de 200; o código
+  oficial faz essa escolha no `test`. Precisa de `geomloss` e `numba`.
 - O YOLO usa `last.pt` (épocas fixas), porque com `--shots all` a validação fica sem defeitos.
   O limiar de F1/IoU do YOLO é escolhido em imagens que incluem os defeitos do seu treino.

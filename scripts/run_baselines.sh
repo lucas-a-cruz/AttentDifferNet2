@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: DATASET=/data/insplad-seg bash scripts/run_baselines.sh [phase ...]
-# Phases: split materialize sedifferent anomalib yolo evaluate postprocess select compare
+# Phases: split materialize sedifferent anomalib rdpp yolo evaluate postprocess select compare
 # (default: split materialize sedifferent anomalib yolo evaluate, in this order).
 # PARALLEL=1 runs one process per class in the sedifferent, anomalib and yolo phases.
 # NUM_WORKERS sets the DataLoader workers of every phase (default 0; each worker needs /dev/shm).
@@ -74,6 +74,10 @@ for phase in $PHASES; do
             run_per_class anomalib "$BASELINES_PY" -m baselines.run_anomalib $COMMON \
                 --methods $METHODS --work_dir "$RESULTS/anomalib_work" --num_workers "$NUM_WORKERS" \
                 --seed "$SEED" $TTA_FLAG $VARIANT_FLAG $CHECKPOINT_FLAG ;;
+        rdpp)
+            run_per_class rdpp "$BASELINES_PY" -m baselines.run_rdpp $COMMON \
+                --work_dir "$RESULTS/rdpp_work" --num_workers "$NUM_WORKERS" --seed "$SEED" \
+                $VARIANT_FLAG $CHECKPOINT_FLAG ;;
         yolo)
             run_per_class yolo "$BASELINES_PY" -m baselines.run_yolo --dataset "$DATASET" $COMMON \
                 --splits "$SPLITS" --work_dir "$RESULTS/yolo_work" --workers "$NUM_WORKERS" \
