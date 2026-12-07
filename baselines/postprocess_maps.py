@@ -6,7 +6,8 @@ For each method and class, a Gaussian sigma is chosen by validation Pixel AUROC 
 image score (anomalib score, map maximum or top-1% mean) by validation Image AUROC. The
 holdout is only transformed with the chosen values. Results go to ``<method>+post`` and
 the full validation grid to ``<results>/<method>+post/<class>/selection.json``.
-Padding and flip TTA need the model and are exported by ``run_anomalib.py --tta``.
+Padding and flip TTA need the model and are exported by ``run_anomalib.py --variants``;
+``select_variant.py`` then picks the variant per class.
 """
 
 import argparse
@@ -32,7 +33,8 @@ def parse_args():
     parser.add_argument('--results', default='results')
     parser.add_argument('--splits_root', default='data_splits')
     parser.add_argument('--methods', nargs='+', default=None,
-                        help='default: every exported method without a "+" in its name')
+                        help='default: every exported method and variant not yet post-processed '
+                             'or selected')
     parser.add_argument('--classes', nargs='+', default=None)
     return parser.parse_args()
 
@@ -80,7 +82,8 @@ def postprocess(args, method, class_name):
 
 def main():
     args = parse_args()
-    methods = args.methods or [m for m in subfolders(args.results) if '+' not in m]
+    methods = args.methods or [m for m in subfolders(args.results)
+                               if SUFFIX not in m and '+best' not in m]
     for method in methods:
         for class_name in args.classes or subfolders(os.path.join(args.results, method)):
             if all(os.path.isdir(output_dir(args.results, method, class_name, s)) for s in SUBSETS):

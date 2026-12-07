@@ -91,13 +91,13 @@ def test_sedifferent_exports_both_subsets(prepared, tmp_path):
         assert timing['seconds_per_image'] > 0
 
 
-def _save_noisy_maps(results, method, manifest, splits_root, noise, seed):
+def _save_noisy_maps(results, method, manifest, splits_root, noise, seed, signal=1.0):
     rng = np.random.default_rng(seed)
     for subset in SUBSETS:
         root = subset_dataset(splits_root, subset, DATASET_NAME)
         masks = load_masks(root, CLASS, manifest[subset])
         labels = [int(mask.any()) for mask in masks]
-        maps = [mask.astype(np.float32) + noise * rng.standard_normal(mask.shape).astype(np.float32)
+        maps = [signal * mask.astype(np.float32) + noise * rng.standard_normal(mask.shape).astype(np.float32)
                 for mask in masks]
         save_outputs(output_dir(results, method, CLASS, subset), manifest[subset], labels,
                      [float(m.max()) for m in maps], maps)
@@ -113,6 +113,24 @@ def test_postprocess_selects_on_validation(prepared, tmp_path):
     assert selection['sigma'] > 0
     for subset in SUBSETS:
         images, _, _, maps, _ = load_outputs(output_dir(results, 'noisy+post', CLASS, subset))
+        assert images == manifest[subset] and maps.shape[0] == len(images)
+
+
+def test_select_variant_keeps_the_best_validation_variant(prepared, tmp_path):
+    manifest, _, splits_root = prepared
+    results = tmp_path / 'results'
+    _save_noisy_maps(results, 'model', manifest, splits_root, noise=1.0, seed=0, signal=0.0)
+    _save_noisy_maps(results, 'model+reflect+flips', manifest, splits_root, noise=0.3, seed=1)
+    _save_noisy_maps(results, 'other', manifest, splits_root, noise=0.1, seed=2)
+    _run('baselines.postprocess_maps', '--dataset_name', DATASET_NAME, '--results', str(results),
+         '--splits_root', str(splits_root))
+    _run('baselines.select_variant', '--results', str(results))
+    selection = json.loads((results / 'model+best' / CLASS / 'selection.json').read_text())
+    assert selection['chosen'] == 'model+reflect+flips+post'
+    assert set(selection['validation']) == {'model+post', 'model+reflect+flips+post'}
+    assert not (results / 'other+best').exists()
+    for subset in SUBSETS:
+        images, _, _, maps, _ = load_outputs(output_dir(results, 'model+best', CLASS, subset))
         assert images == manifest[subset] and maps.shape[0] == len(images)
 
 

@@ -53,7 +53,7 @@ DATASET=/caminho/absoluto/insplad-seg bash scripts/run_baselines.sh anomalib eva
 ```
 
 Fases padrão, nesta ordem: `split`, `materialize`, `sedifferent`, `anomalib`, `yolo`, `evaluate`.
-Fases extras: `postprocess` e `compare` (ver abaixo). Cada fase grava um log em
+Fases extras: `postprocess`, `select` e `compare` (ver abaixo). Cada fase grava um log em
 `logs/<fase>.log`. O resultado final fica em `results/summary.csv`.
 
 | Variável | Padrão | Efeito |
@@ -64,6 +64,8 @@ Fases extras: `postprocess` e `compare` (ver abaixo). Cada fase grava um log em
 | `RECIPE` | `best_per_class` | recipe do SEDifferNet; fora do padrão, o método se chama `sedifferent-<recipe>` |
 | `METHODS` | `patchcore padim cflow efficient_ad` | métodos do anomalib; também `reverse_distillation` e `dinomaly` |
 | `TTA` | 0 | 1 exporta também `<método>+flips` (média dos 4 espelhamentos) |
+| `VARIANTS` | vazio | variantes de inferência exportadas: `plain flips reflect replicate reflect+flips replicate+flips` |
+| `FROM_CHECKPOINT` | 0 | 1 pula o treino e exporta do último checkpoint em `anomalib_work` |
 | `RESULTS` | `results` ou `results_seed<N>` | pasta dos resultados |
 
 Para acelerar em GPUs grandes:
@@ -88,14 +90,26 @@ Cada script também roda isoladamente (`python -m baselines.<script> --help`).
 
 ```bash
 METHODS="patchcore padim cflow efficient_ad" TTA=1 ... bash scripts/run_baselines.sh anomalib
-... bash scripts/run_baselines.sh postprocess evaluate compare
+METHODS="patchcore cflow" FROM_CHECKPOINT=1 VARIANTS="reflect replicate reflect+flips replicate+flips" \
+    ... bash scripts/run_baselines.sh anomalib
+... bash scripts/run_baselines.sh postprocess select evaluate compare
 ```
 
-- `postprocess`: para cada método, escolhe na validação o sigma da gaussiana (por Pixel
+Os fatores de inferência do recipe do SEDifferNet também valem para os baselines:
+
+- TTA (*test-time augmentation*): o mesmo modelo processa a imagem original e as versões
+  espelhadas na horizontal, na vertical e nas duas direções; os mapas são desespelhados e
+  promediados. `TTA=1` exporta `<método>+flips`.
+- Padding: a entrada do modelo ganha `--pad` pixels (112 por padrão) em cada borda, por
+  reflexão (`reflect`) ou repetição (`replicate`), e a borda correspondente é cortada do
+  mapa. Variantes `<método>+reflect`, `<método>+replicate` e as mesmas com `+flips`.
+  O PaDiM ajusta uma gaussiana por posição e não aceita outro tamanho de entrada, então
+  fica sem padding.
+- `postprocess`: para cada variante, escolhe na validação o sigma da gaussiana (por Pixel
   AUROC) e o score de imagem (score do modelo, máximo ou média do top 1%, por Image AUROC)
-  e grava `<método>+post`. A grade da validação fica em `selection.json`.
-- `TTA=1`: os mapas com 4 espelhamentos exigem o modelo, por isso saem da fase `anomalib`.
-  O padding do SEDifferNet não é aplicado aos baselines.
+  e grava `<variante>+post`. A grade da validação fica em `selection.json`.
+- `select`: por classe, escolhe a variante `+post` de maior Pixel AUROC na validação
+  (empate: Image AUROC) e a liga em `<método>+best`, como o recipe `best_per_class`.
 - `compare`: bootstrap pareado (1000 reamostragens do holdout, estratificadas por rótulo)
   das diferenças de cada método para o `sedifferent`, por classe e na média das classes.
   Grava `results/comparison.csv` com delta, IC de 95% e p-valor bilateral.

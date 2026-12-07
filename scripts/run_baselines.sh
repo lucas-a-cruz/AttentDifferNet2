@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: DATASET=/data/insplad-seg bash scripts/run_baselines.sh [phase ...]
-# Phases: split materialize sedifferent anomalib yolo evaluate postprocess compare
+# Phases: split materialize sedifferent anomalib yolo evaluate postprocess select compare
 # (default: split materialize sedifferent anomalib yolo evaluate, in this order).
 # PARALLEL=1 runs one process per class in the sedifferent, anomalib and yolo phases.
 # NUM_WORKERS sets the DataLoader workers of every phase (default 0; each worker needs /dev/shm).
@@ -16,6 +16,8 @@ SEED=${SEED:-42}
 RECIPE=${RECIPE:-best_per_class}
 METHODS=${METHODS:-"patchcore padim cflow efficient_ad"}
 TTA=${TTA:-0}
+VARIANTS=${VARIANTS:-}
+FROM_CHECKPOINT=${FROM_CHECKPOINT:-0}
 export NUM_WORKERS=${NUM_WORKERS:-0}
 DATASET_NAME=$(basename "$DATASET")
 PHASES=${*:-"split materialize sedifferent anomalib yolo evaluate"}
@@ -25,6 +27,8 @@ SPLITS=splits$SUFFIX
 SPLITS_ROOT=data_splits$SUFFIX
 RESULTS=${RESULTS:-results$SUFFIX}
 TTA_FLAG=$([ "$TTA" = 1 ] && echo "--tta" || echo "")
+VARIANT_FLAG=$([ -n "$VARIANTS" ] && echo "--variants $VARIANTS" || echo "")
+CHECKPOINT_FLAG=$([ "$FROM_CHECKPOINT" = 1 ] && echo "--from_checkpoint" || echo "")
 
 cd "$(dirname "$0")/.."
 mkdir -p logs
@@ -69,7 +73,7 @@ for phase in $PHASES; do
         anomalib)
             run_per_class anomalib "$BASELINES_PY" -m baselines.run_anomalib $COMMON \
                 --methods $METHODS --work_dir "$RESULTS/anomalib_work" --num_workers "$NUM_WORKERS" \
-                --seed "$SEED" $TTA_FLAG ;;
+                --seed "$SEED" $TTA_FLAG $VARIANT_FLAG $CHECKPOINT_FLAG ;;
         yolo)
             run_per_class yolo "$BASELINES_PY" -m baselines.run_yolo --dataset "$DATASET" $COMMON \
                 --splits "$SPLITS" --work_dir "$RESULTS/yolo_work" --workers "$NUM_WORKERS" \
@@ -78,6 +82,8 @@ for phase in $PHASES; do
             run evaluate "$REPO_PY" -m baselines.evaluate_maps $COMMON ;;
         postprocess)
             run postprocess "$REPO_PY" -m baselines.postprocess_maps $COMMON ;;
+        select)
+            run select "$REPO_PY" -m baselines.select_variant --results "$RESULTS" ;;
         compare)
             run compare "$REPO_PY" -m baselines.compare $COMMON ;;
         *)
