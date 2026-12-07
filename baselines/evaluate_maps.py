@@ -2,9 +2,10 @@
 
     python -m baselines.evaluate_maps --dataset_name insplad-seg
 
-Holdout metrics: Image AUROC/AP, Pixel AUROC/AP, AUPRO (``core.metrics``), pixel F1/IoU
-at the threshold that maximizes pixel F1 on the validation maps, and the Image AUROC of
-the map alone (mean of its top 1%), which tells whether a separate image score is needed.
+Holdout metrics: Image AUROC/AP, Pixel AUROC/AP, AUPRO (``core.metrics``), image accuracy/F1
+at the threshold that maximizes image F1 on the validation scores, pixel F1/IoU at the
+threshold that maximizes pixel F1 on the validation maps, and the Image AUROC of the map
+alone (mean of its top 1%), which tells whether a separate image score is needed.
 Writes ``<results>/<method>/<class>/metrics.json`` and ``<results>/summary.csv``.
 """
 
@@ -23,8 +24,8 @@ from core.pixel_head import image_score_from_map
 
 N_THRESHOLDS = 1000
 COLUMNS = ['method', 'class_name', 'n_images', 'n_anomalous', 'image_auroc', 'image_ap',
-           'pixel_auroc', 'pixel_ap', 'aupro', 'pixel_f1', 'pixel_iou', 'threshold',
-           'image_auroc_map', 'seconds_per_image']
+           'image_accuracy', 'image_f1', 'image_threshold', 'pixel_auroc', 'pixel_ap', 'aupro',
+           'pixel_f1', 'pixel_iou', 'threshold', 'image_auroc_map', 'seconds_per_image']
 
 
 def parse_args():
@@ -77,6 +78,24 @@ def best_f1_threshold(maps, masks):
     return float(edges[int(np.argmax(f1))])
 
 
+def best_image_threshold(labels, scores):
+    labels, scores = np.asarray(labels, dtype=bool), np.asarray(scores, dtype=np.float64)
+    candidates = np.unique(scores)
+    predicted = scores[None, :] >= candidates[:, None]
+    tp = (predicted & labels).sum(axis=1)
+    fp = (predicted & ~labels).sum(axis=1)
+    f1 = 2 * tp / np.maximum(tp + fp + labels.sum(), 1)
+    return float(candidates[int(np.argmax(f1))])
+
+
+def classification_scores(labels, scores, threshold):
+    labels = np.asarray(labels, dtype=bool)
+    predicted = np.asarray(scores, dtype=np.float64) >= threshold
+    tp = int(np.sum(predicted & labels))
+    return dict(image_accuracy=float(np.mean(predicted == labels)),
+                image_f1=2 * tp / max(int(predicted.sum()) + int(labels.sum()), 1))
+
+
 def segmentation_scores(maps, masks, threshold):
     tp = fp = fn = 0
     for amap, mask in zip(maps, masks):
@@ -104,7 +123,8 @@ def map_scores(maps):
 def evaluate(args, method, class_name):
     roots = {subset: subset_dataset(args.splits_root, subset, args.dataset_name)
              for subset in ('val', 'holdout')}
-    val_images, _, _, val_maps, _ = load_outputs(output_dir(args.results, method, class_name, 'val'))
+    val_images, val_labels, val_scores, val_maps, _ = load_outputs(
+        output_dir(args.results, method, class_name, 'val'))
     images, labels, scores, maps, timing = load_outputs(
         output_dir(args.results, method, class_name, 'holdout'))
     val_masks = load_masks(roots['val'], class_name, val_images)
@@ -113,10 +133,13 @@ def evaluate(args, method, class_name):
         raise ValueError(f"{method}/{class_name}: maps are {maps.shape[1:]}, expected {c.img_size}")
 
     threshold = best_f1_threshold(val_maps, val_masks)
+    image_threshold = best_image_threshold(val_labels, val_scores)
     metrics = dict(method=method, class_name=class_name, n_images=len(labels),
                    n_anomalous=int(labels.sum()), threshold=threshold,
+                   image_threshold=image_threshold,
                    seconds_per_image=(timing or {}).get('seconds_per_image'))
     metrics.update(image_metrics(labels, scores, prefix='image_'))
+    metrics.update(classification_scores(labels, scores, image_threshold))
     metrics['image_auroc_map'] = image_metrics(labels, map_scores(maps), prefix='')['auroc']
     metrics.update(pixel_metrics(maps, masks, aupro=not args.no_aupro))
     metrics.update(segmentation_scores(maps, masks, threshold))

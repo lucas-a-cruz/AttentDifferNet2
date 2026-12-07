@@ -74,7 +74,7 @@ def test_perfect_maps_score_one(prepared, tmp_path):
          '--splits_root', str(splits_root))
     with open(results / 'summary.csv', encoding='utf-8') as fh:
         row = next(csv.DictReader(fh))
-    for key in ('image_auroc', 'pixel_auroc', 'pixel_f1', 'pixel_iou'):
+    for key in ('image_auroc', 'image_accuracy', 'image_f1', 'pixel_auroc', 'pixel_f1', 'pixel_iou'):
         assert float(row[key]) == pytest.approx(1.0), key
 
 
