@@ -162,10 +162,11 @@ def test_compare_detects_the_better_method(prepared, tmp_path):
     _run('baselines.compare', '--dataset_name', DATASET_NAME, '--results', str(results),
          '--splits_root', str(splits_root), '--reference', 'good', '--n_boot', '200')
     with open(results / 'comparison.csv', encoding='utf-8') as fh:
-        rows = {(r['class_name'], r['metric']): r for r in csv.DictReader(fh)}
-    row = rows[(CLASS, 'pixel_auroc')]
+        rows = {(r['class_name'], r['method'], r['metric']): r for r in csv.DictReader(fh)}
+    row = rows[(CLASS, 'bad', 'pixel_auroc')]
     assert float(row['delta']) < 0 and float(row['ci_high']) < 0
-    assert ('mean', 'pixel_auroc') in rows
+    assert ('mean', 'bad', 'pixel_auroc') in rows
+    assert ('mean', 'good:map', 'image_auroc') in rows
 
 
 def test_other_recipe_reuses_the_image_head(prepared, tmp_path):

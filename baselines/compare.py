@@ -6,7 +6,9 @@ Holdout images are resampled with replacement within each class, separately for
 normal and anomalous images, and every method is scored on the same resample. The
 class mean uses the same draw index in every class. Pixel AUROC and AP come from
 per-image histograms, so values can differ from ``summary.csv`` in the fourth
-decimal. Writes ``<results>/comparison.csv``.
+decimal. Rows of method ``<reference>:map`` compare, on the same resamples, the Image
+AUROC of the reference's own image score with that of its map alone (mean of the top 1%).
+Writes ``<results>/comparison.csv``.
 """
 
 import argparse
@@ -17,7 +19,7 @@ import numpy as np
 from sklearn.metrics import average_precision_score, roc_auc_score
 
 from baselines.common import load_outputs, output_dir, subset_dataset
-from baselines.evaluate_maps import load_masks, subfolders
+from baselines.evaluate_maps import load_masks, map_scores, subfolders
 
 N_BINS = 4096
 METRICS = ('image_auroc', 'image_ap', 'pixel_auroc', 'pixel_ap')
@@ -73,12 +75,13 @@ def draws(labels, n_boot, rng):
     return np.stack(samples)
 
 
-def method_metrics(labels, scores, pos, neg, samples):
+def method_metrics(labels, scores, from_map, pos, neg, samples):
     """Every metric for the full holdout (row 0) and each resample (rows 1..)."""
     weights = np.stack([np.bincount(s, minlength=len(labels)) for s in samples]).astype(np.float64)
     pixel_auroc, pixel_ap = histogram_auroc_ap(weights @ pos, weights @ neg)
     return dict(image_auroc=np.array([roc_auc_score(labels[s], scores[s]) for s in samples]),
                 image_ap=np.array([average_precision_score(labels[s], scores[s]) for s in samples]),
+                image_auroc_map=np.array([roc_auc_score(labels[s], from_map[s]) for s in samples]),
                 pixel_auroc=pixel_auroc, pixel_ap=pixel_ap)
 
 
@@ -91,7 +94,7 @@ def load_method(args, method, class_name, masks_cache):
     ref_images, masks = masks_cache[class_name]
     if images != ref_images:
         raise ValueError(f"{method}/{class_name}: holdout images differ from the other methods")
-    return labels, scores, *pixel_histograms(maps, masks)
+    return labels, scores, np.asarray(map_scores(maps)), *pixel_histograms(maps, masks)
 
 
 def summarize(class_name, method, metric, ref, other):
@@ -113,16 +116,20 @@ def main():
                                and all(has_holdout(m, k) for k in classes)]
     masks_cache, per_class, rows = {}, {}, []
     for class_name in classes:
-        labels, scores, pos, neg = load_method(args, args.reference, class_name, masks_cache)
+        labels, *outputs = load_method(args, args.reference, class_name, masks_cache)
         samples = draws(labels, args.n_boot, rng)
-        ref = method_metrics(labels, scores, pos, neg, samples)
+        ref = method_metrics(labels, *outputs, samples)
+        map_only = dict(ref, image_auroc=ref['image_auroc_map'])
+        per_class.setdefault(f'{args.reference}:map', []).append((ref, map_only))
+        rows.append(summarize(class_name, f'{args.reference}:map', 'image_auroc', ref['image_auroc'],
+                              map_only['image_auroc']))
         for method in methods:
             other = method_metrics(*load_method(args, method, class_name, masks_cache), samples)
             per_class.setdefault(method, []).append((ref, other))
             rows += [summarize(class_name, method, m, ref[m], other[m]) for m in METRICS]
         print(f"{class_name}: {len(methods)} methods compared with {args.reference}")
     for method, pairs in per_class.items():
-        for metric in METRICS:
+        for metric in METRICS if ':' not in method else ('image_auroc',):
             ref = np.mean([r[metric] for r, _ in pairs], axis=0)
             other = np.mean([o[metric] for _, o in pairs], axis=0)
             rows.append(summarize('mean', method, metric, ref, other))

@@ -2,8 +2,9 @@
 
     python -m baselines.evaluate_maps --dataset_name insplad-seg
 
-Holdout metrics: Image AUROC/AP, Pixel AUROC/AP, AUPRO (``core.metrics``) and pixel
-F1/IoU at the threshold that maximizes pixel F1 on the validation maps.
+Holdout metrics: Image AUROC/AP, Pixel AUROC/AP, AUPRO (``core.metrics``), pixel F1/IoU
+at the threshold that maximizes pixel F1 on the validation maps, and the Image AUROC of
+the map alone (mean of its top 1%), which tells whether a separate image score is needed.
 Writes ``<results>/<method>/<class>/metrics.json`` and ``<results>/summary.csv``.
 """
 
@@ -18,11 +19,12 @@ import config as c
 from baselines.common import load_outputs, output_dir, subset_dataset
 from core.data import TestDataset
 from core.metrics import PixelMetrics, ScoreRange, image_metrics
+from core.pixel_head import image_score_from_map
 
 N_THRESHOLDS = 1000
 COLUMNS = ['method', 'class_name', 'n_images', 'n_anomalous', 'image_auroc', 'image_ap',
            'pixel_auroc', 'pixel_ap', 'aupro', 'pixel_f1', 'pixel_iou', 'threshold',
-           'seconds_per_image']
+           'image_auroc_map', 'seconds_per_image']
 
 
 def parse_args():
@@ -95,6 +97,10 @@ def pixel_metrics(maps, masks, aupro):
     return metrics.result()
 
 
+def map_scores(maps):
+    return [image_score_from_map(np.asarray(amap, dtype=np.float32), 'topk') for amap in maps]
+
+
 def evaluate(args, method, class_name):
     roots = {subset: subset_dataset(args.splits_root, subset, args.dataset_name)
              for subset in ('val', 'holdout')}
@@ -111,6 +117,7 @@ def evaluate(args, method, class_name):
                    n_anomalous=int(labels.sum()), threshold=threshold,
                    seconds_per_image=(timing or {}).get('seconds_per_image'))
     metrics.update(image_metrics(labels, scores, prefix='image_'))
+    metrics['image_auroc_map'] = image_metrics(labels, map_scores(maps), prefix='')['auroc']
     metrics.update(pixel_metrics(maps, masks, aupro=not args.no_aupro))
     metrics.update(segmentation_scores(maps, masks, threshold))
     return metrics
