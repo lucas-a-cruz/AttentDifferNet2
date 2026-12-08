@@ -93,7 +93,7 @@ pixel_grad_clip = 1.0
 # all levels, no padding or TTA, and a Gaussian with sigma 4.
 pixel_selection = dict(score_mode="raw", sigma=4.0)
 
-# Default recipe. Options: "best_per_class", "general", "baseline".
+# Default recipe. Options: "best_per_class", "general", "baseline", "train_<option>".
 pixel_recipe = "best_per_class"
 
 # The recipes below were measured on the original INSPLAD-seg (with background).
@@ -116,7 +116,10 @@ PIXEL_INFERENCE_DEFAULTS = dict(pad=0, pad_mode="reflect", tta="none", score_mod
                                 levels="012", align_corners=False, sigma=4.0,
                                 image_score="max", topk_percent=1.0)
 
-# Pixel-head epochs and evaluation interval, per class.
+# Pixel-head epochs and evaluation interval. "baseline" and the "train_<option>" recipes
+# share one budget for every class; "best_per_class" and "general" keep the per-class
+# epochs they were measured with (per_class_epochs=True).
+PIXEL_SHARED_EPOCHS = (40, 5)
 PIXEL_EPOCHS = {
     "glass-insulator": (40, 5),
     "lightning-rod-suspension": (40, 5),
@@ -131,6 +134,7 @@ PIXEL_RECIPES = {
 
     # One inference recipe shared by all classes; only the levels change.
     "general": dict(
+        per_class_epochs=True,
         training={},
         inference=dict(pad=112, tta="flips", score_mode="per_level_std",
                        align_corners=True, sigma=8.0),
@@ -145,6 +149,7 @@ PIXEL_RECIPES = {
 
     # Winning training variant and inference recipe of each class.
     "best_per_class": dict(
+        per_class_epochs=True,
         training={},
         inference=dict(pad=112, image_score="topk"),
         per_class={
@@ -171,6 +176,18 @@ PIXEL_RECIPES = {
         },
     ),
 }
+
+# Training options of the pixel head with the legacy inference ("train_<option>"). The
+# comparison exports their inference variants and chooses one option and one inference
+# configuration for every class on the validation images (baselines/select_config.py).
+TRAINING_OPTIONS = {
+    "fn012": dict(feat_norm_levels="012"),
+    "fn0": dict(feat_norm_levels="0"),
+    "c19": dict(clamp_scale=1.9),
+    "fn012_c19": dict(feat_norm_levels="012", clamp_scale=1.9),
+}
+PIXEL_RECIPES.update({f"train_{name}": dict(training=training, inference={}, per_class={})
+                      for name, training in TRAINING_OPTIONS.items()})
 
 # Fallback: dataset or class without a planned recipe. Uses the "general" recipe
 # with all levels and, at the end of training, a quick ablation decides which

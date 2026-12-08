@@ -23,7 +23,7 @@ import torch
 from baselines.common import SUBSETS, load_outputs, output_dir, save_outputs, subset_dataset
 from baselines.evaluate_maps import load_masks, subfolders
 from baselines.levels import aggregate, gaussian_blur, level_subsets, load_levels
-from core.metrics import PixelMetrics, image_metrics
+from core.metrics import PixelMetrics, aupro_area, aupro_regions, image_metrics
 
 SIGMAS = (0, 2, 4, 8, 12)
 IMAGE_SCORES = ('model', 'max', 'topk')
@@ -88,6 +88,64 @@ def pixel_auroc(maps, masks):
     return metrics.result()['pixel_auroc']
 
 
+class AuproRegions:
+    """Ground-truth regions of a fixed set of ``(N, H, W)`` masks, kept on ``device`` to compute
+    the AUPRO of many candidate maps (same regions and counts as ``core.metrics.PixelMetrics``)."""
+
+    def __init__(self, masks, device):
+        masks = np.asarray(masks, dtype=bool)
+        n, h, w = masks.shape
+        pixels, ids, areas, offsets = [], [], [], [0]
+        for i, mask in enumerate(masks):
+            for rows, cols, area in aupro_regions(mask):
+                pixels.append(i * h * w + rows * w + cols)
+                ids.append(np.full(rows.size, len(areas)))
+                areas.append(area)
+            offsets.append(sum(p.size for p in pixels))
+        self.size = h * w
+        self.masks = torch.from_numpy(masks).to(device)
+        self.pixels = torch.from_numpy(np.concatenate(pixels or [np.zeros(0, int)])).long().to(device)
+        self.ids = torch.from_numpy(np.concatenate(ids or [np.zeros(0, int)])).long().to(device)
+        self.areas = torch.tensor(areas, dtype=torch.float64, device=device)
+        self.offsets = offsets
+
+
+def _positives_per_step(counts):
+    """Values above each threshold, in decreasing threshold order, from the counts of
+    ``searchsorted`` positions (last axis of length ``steps + 1``)."""
+    return counts.flip(-1).cumsum(-1).flip(-1)[..., 1:].flip(-1).double()
+
+
+def aupro(maps, regions, steps=1000, expect_fpr=0.3, chunk=16):
+    """AUPRO of ``(N, H, W)`` maps (CFLOW-AD thresholds and regions, as ``core.metrics``)."""
+    lo, hi = float(maps.min()), float(maps.max())
+    n_regions = len(regions.areas)
+    if hi <= lo or n_regions == 0:
+        return float('nan')
+    device = maps.device
+    delta = (hi - lo) / steps
+    thresholds = torch.from_numpy((hi - np.arange(steps) * delta)[::-1].copy()).to(device)
+    false_pos = torch.zeros(steps + 1, dtype=torch.long, device=device)
+    overlap = torch.zeros(n_regions * (steps + 1), dtype=torch.long, device=device)
+    n_negative = 0
+    for start in range(0, maps.shape[0], chunk):
+        end = min(start + chunk, maps.shape[0])
+        block = maps[start:end].double()
+        negative = block[~regions.masks[start:end]]
+        false_pos += torch.bincount(torch.searchsorted(thresholds, negative), minlength=steps + 1)
+        n_negative += negative.numel()
+        first, last = regions.offsets[start], regions.offsets[end]
+        if last > first:
+            values = block.reshape(-1)[regions.pixels[first:last] - start * regions.size]
+            below = torch.searchsorted(thresholds, values)
+            overlap += torch.bincount(regions.ids[first:last] * (steps + 1) + below,
+                                      minlength=n_regions * (steps + 1))
+    region_overlap = (_positives_per_step(overlap.view(n_regions, steps + 1))
+                      / regions.areas[:, None]).sum(0)
+    return aupro_area(_positives_per_step(false_pos).cpu().numpy(), region_overlap.cpu().numpy(),
+                      n_negative, n_regions, expect_fpr)
+
+
 def image_scores(maps, model_scores, mode):
     if mode == 'model':
         return np.asarray(model_scores)
@@ -143,7 +201,7 @@ def postprocess(args, method, class_name):
 def main():
     args = parse_args()
     methods = args.methods or [m for m in subfolders(args.results)
-                               if SUFFIX not in m and '+best' not in m]
+                               if not any(s in m for s in (SUFFIX, '+best', '+global', '+loco'))]
     for method in methods:
         for class_name in args.classes or subfolders(os.path.join(args.results, method)):
             if all(os.path.isdir(output_dir(args.results, method, class_name, s)) for s in SUBSETS):

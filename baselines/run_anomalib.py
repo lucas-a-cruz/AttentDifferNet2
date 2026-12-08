@@ -46,8 +46,8 @@ from anomalib.engine import Engine
 from anomalib.models import Cflow, Dinomaly, EfficientAd, Padim, Patchcore, ReverseDistillation
 from lightning.pytorch import seed_everything
 
-from baselines.common import (IMAGE_EXTENSIONS, SUBSETS, output_dir, relative_image, save_outputs,
-                              subset_dataset)
+from baselines.common import (IMAGE_EXTENSIONS, PAD_MODES, SUBSETS, VARIANTS, output_dir,
+                              relative_image, save_outputs, subset_dataset)
 from baselines.levels import save_levels
 
 IMG_SIZE = (448, 448)
@@ -62,9 +62,6 @@ MODELS = {
 }
 DEFAULT_METHODS = ['patchcore', 'padim', 'cflow', 'efficient_ad']
 TTA_VIEWS = {'none': ((),), 'hflip': ((), (-1,)), 'flips': ((), (-1,), (-2,), (-2, -1))}
-PAD_MODES = ('reflect', 'replicate')
-VARIANTS = ('plain', 'hflip', 'flips') + PAD_MODES + tuple(
-    f'{mode}+{tta}' for mode in PAD_MODES for tta in ('hflip', 'flips'))
 FIXED_SIZE = ('padim',)
 FEATURE_STRIDE = {'cflow': 32, 'dinomaly': 14}
 DEFAULT_STRIDE = 16

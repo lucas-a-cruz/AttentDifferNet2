@@ -66,10 +66,9 @@ def evaluate_class(class_name, args, device, out_dir):
     print(f"  {detector.describe()}")
 
     pixel_set = TestDataset(args.dataset, class_name, n_views=1)
-    rotation_set = TestDataset(args.dataset, class_name, n_views=c.n_transforms_test)
     labels = pixel_set.labels
 
-    image_scores = detector.image_scores(rotation_set)
+    image_scores = detector.image_scores(pixel_set)
     nll = detector.nll(pixel_set)
     metrics, map_scores = evaluate_maps(nll, load_masks(pixel_set), labels, detector.recipe,
                                         detector.pixel_head.trained_levels,

@@ -45,7 +45,8 @@ def resolve_recipe(dataset_path, class_name, name=None, level_ablation=None):
         per_class = preset['per_class'].get(class_name, {})
         training.update(preset['training'], **per_class.get('training', {}))
         inference.update(preset['inference'], **per_class.get('inference', {}))
-        epochs, eval_interval = c.PIXEL_EPOCHS[class_name]
+        epochs, eval_interval = (c.PIXEL_EPOCHS[class_name] if preset.get('per_class_epochs')
+                                 else c.PIXEL_SHARED_EPOCHS)
         resolved_name = name
     else:
         training.update(c.FALLBACK_RECIPE['training'])

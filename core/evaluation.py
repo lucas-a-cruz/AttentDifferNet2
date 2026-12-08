@@ -16,12 +16,20 @@ from core.model import image_anomaly_score
 from core.pixel_head import Cohort, image_score_from_map, score_map
 
 
+def image_views(views, device):
+    """Views scored by the image head: the dataset's fixed rotations, or, for a single-view
+    dataset, the ``config.n_transforms_test`` rotations made on ``device``."""
+    if views.shape[1] == 1:
+        return data.rotated_views(data.first_view(views, device), c.n_transforms_test)
+    return data.all_views(views, device)
+
+
 @torch.no_grad()
 def image_head_scores(model, testset, device, desc='image score'):
-    """SEDifferNet score per image; ``testset`` must provide ``n_views`` fixed rotations."""
+    """SEDifferNet score per image (see :func:`image_views`)."""
     scores = []
     for views, _ in tqdm(data.loader(testset), desc=desc, leave=False):
-        scores.append(image_anomaly_score(model, data.all_views(views, device)))
+        scores.append(image_anomaly_score(model, image_views(views, device)))
     return np.array(scores)
 
 

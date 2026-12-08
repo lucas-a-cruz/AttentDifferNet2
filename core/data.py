@@ -7,7 +7,8 @@ Every dataset returns the images as a stack of views ``(V, 3, H, W)``:
 
 - training: ``V`` random views (rotation/jitter from ``config``);
 - test, image level: ``V`` evenly spaced fixed rotations (64 by default), which
-  make the SEDifferNet score deterministic;
+  make the SEDifferNet score deterministic; a single-view dataset gets the same
+  rotations on the GPU (:func:`rotated_views`), which is much faster;
 - test, pixel level: one unaugmented view (``V = 1``), aligned with the mask.
 """
 
@@ -19,7 +20,7 @@ from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 from torchvision import transforms
 from torchvision.datasets.folder import IMG_EXTENSIONS, default_loader
-from torchvision.transforms.functional import rotate
+from torchvision.transforms.functional import InterpolationMode, rotate
 
 import config as c
 
@@ -49,11 +50,27 @@ def train_transform(rotations=None):
                               + _to_normalized_tensor())
 
 
+def _rotation_only(degrees):
+    rotation = transforms.Lambda(lambda img: rotate(img, degrees, False, False, None))
+    return transforms.Compose([rotation] + _color_jitter() + _to_normalized_tensor())
+
+
 def rotation_transform(degrees):
     """Deterministic transform with one fixed rotation (SEDifferNet image score)."""
-    rotation = transforms.Lambda(lambda img: rotate(img, degrees, False, False, None))
-    return transforms.Compose([transforms.Resize(c.img_size), rotation] + _color_jitter()
-                              + _to_normalized_tensor())
+    return transforms.Compose([transforms.Resize(c.img_size), _rotation_only(degrees)])
+
+
+def rotated_views(images, n_views):
+    """``(B, 3, H, W)`` normalized images -> ``(B * n_views, 3, H, W)`` with the evenly spaced
+    fixed rotations of :func:`rotation_transform`, made on the images' device.
+
+    Nearest interpolation and black corners as in PIL; about 0.002% of the pixels, on the
+    rotated borders, round to a different neighbour.
+    """
+    fill = [-m / s for m, s in zip(c.norm_mean, c.norm_std)]
+    views = [rotate(images, i * 360.0 / n_views, InterpolationMode.NEAREST, False, None, fill)
+             for i in range(n_views)]
+    return torch.stack(views, dim=1).flatten(0, 1)
 
 
 def eval_transform():
@@ -71,7 +88,8 @@ def mask_transform():
 def _stack_views(image, n_views, fixed_rotations, transform):
     """Apply the transform ``n_views`` times (or the fixed rotations) and stack the views."""
     if fixed_rotations:
-        views = [rotation_transform(i * 360.0 / n_views)(image) for i in range(n_views)]
+        image = transforms.Resize(c.img_size)(image)
+        views = [_rotation_only(i * 360.0 / n_views)(image) for i in range(n_views)]
     else:
         views = [transform(image) for _ in range(n_views)]
     return torch.stack(views, dim=0)
@@ -114,6 +132,8 @@ class TrainDataset(Dataset):
 
     def __getitem__(self, index):
         image = default_loader(self.paths[index])
+        if self.n_views > 1:
+            image = transforms.Resize(c.img_size)(image)
         return _stack_views(image, self.n_views, False, self.transform), 0
 
 

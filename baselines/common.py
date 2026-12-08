@@ -18,6 +18,17 @@ IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff')
 SCORES_FILE = 'scores.csv'
 MAPS_FILE = 'maps.npy'
 TIMING_FILE = 'timing.json'
+PAD_MODES = ('reflect', 'replicate')
+TTA_NAMES = ('hflip', 'flips')
+VARIANTS = ('plain',) + TTA_NAMES + PAD_MODES + tuple(
+    f'{mode}+{tta}' for mode in PAD_MODES for tta in TTA_NAMES)
+
+
+def split_variant(variant):
+    """``(pad_mode or None, tta)`` of an inference variant such as ``reflect+hflip``."""
+    parts = variant.split('+')
+    pad_mode = parts[0] if parts[0] in PAD_MODES else None
+    return pad_mode, parts[-1] if parts[-1] in TTA_NAMES else 'none'
 
 
 def split_path(splits_dir, class_name):

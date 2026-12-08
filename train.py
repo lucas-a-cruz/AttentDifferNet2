@@ -83,9 +83,9 @@ def train_class(class_name, args, run_dir, device):
         if image_head:
             print(f"  image head: using {image_head}")
             model = load_image_head(image_head, device)
-            scores = image_head_scores(model, TestDataset(args.dataset, class_name,
-                                                          n_views=c.n_transforms_test), device)
-            image_auroc = image_metrics(TestDataset(args.dataset, class_name).labels, scores,
+            testset = TestDataset(args.dataset, class_name)
+            scores = image_head_scores(model, testset, device)
+            image_auroc = image_metrics(testset.labels, scores,
                                         prefix='').get('auroc', float('nan'))
         else:
             image_head, image_auroc = train_image_head(class_name, args.dataset, out_dir, device,

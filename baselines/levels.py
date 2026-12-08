@@ -7,8 +7,9 @@ The modes mirror the ``score_mode`` factor of the SEDifferNet recipe:
 
 ``raw``            sum of the selected levels
 ``per_level_std``  each level standardized by its scalar mean/std on the training images
-``cflow_original`` CFLOW-AD (levels are per-channel NLLs): exp(log-likelihood - cohort
-                   maximum) per level, summed, and the map is the cohort maximum minus the sum
+``cflow_original`` CFLOW-AD (levels are per-channel NLLs, or NLLs divided by the
+                   ``channels`` of ``levels.json``): exp(log-likelihood - cohort maximum) per
+                   level, summed, and the map is the cohort maximum minus the sum
 ``quantile``       EfficientAD: each level scaled by the quantiles anomalib fitted on it
 """
 
@@ -58,7 +59,9 @@ def upsample(level, align_corners):
 def aggregate(levels, subset, mode, align_corners, info):
     """``(N, H, W)`` map from the ``(N, h, w)`` tensors of ``levels``."""
     if mode == 'cflow_original':
-        total = sum(upsample(torch.exp(levels[l].min() - levels[l]), align_corners) for l in subset)
+        channels = info.get('channels') or [1] * len(levels)
+        total = sum(upsample(torch.exp((levels[l].min() - levels[l]) / channels[l]), align_corners)
+                    for l in subset)
         return total.max() - total
     total = 0
     for l in subset:

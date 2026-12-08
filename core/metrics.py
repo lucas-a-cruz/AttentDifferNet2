@@ -108,16 +108,24 @@ class PixelMetrics:
         return out
 
     def _aupro(self):
-        if self.n_regions == 0 or self.n_negative == 0 or self.hi <= self.lo:
+        if self.hi <= self.lo:
             return float('nan')
-        fprs = self.false_pos / self.n_negative
-        pros = self.region_overlap / self.n_regions
-        keep = fprs <= self.expect_fpr
-        fprs, pros = fprs[keep], pros[keep]
-        if fprs.size < 2 or fprs.max() <= fprs.min():
-            return float('nan')
-        fprs = (fprs - fprs.min()) / (fprs.max() - fprs.min())
-        return float(auc(fprs, pros))
+        return aupro_area(self.false_pos, self.region_overlap, self.n_negative, self.n_regions,
+                          self.expect_fpr)
+
+
+def aupro_area(false_pos, region_overlap, n_negative, n_regions, expect_fpr=0.3):
+    """Area under the PRO curve from the per-threshold counts (thresholds in decreasing order)."""
+    if n_regions == 0 or n_negative == 0:
+        return float('nan')
+    fprs = np.asarray(false_pos) / n_negative
+    pros = np.asarray(region_overlap) / n_regions
+    keep = fprs <= expect_fpr
+    fprs, pros = fprs[keep], pros[keep]
+    if fprs.size < 2 or fprs.max() <= fprs.min():
+        return float('nan')
+    fprs = (fprs - fprs.min()) / (fprs.max() - fprs.min())
+    return float(auc(fprs, pros))
 
 
 def aupro_regions(mask):

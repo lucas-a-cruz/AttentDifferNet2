@@ -8,7 +8,7 @@ class mean uses the same draw index in every class. Pixel AUROC and AP come from
 per-image histograms, so values can differ from ``summary.csv`` in the fourth
 decimal. Rows of method ``<reference>:map`` compare, on the same resamples, the Image
 AUROC of the reference's own image score with that of its map alone (mean of the top 1%).
-Writes ``<results>/comparison.csv``.
+Writes ``<results>/comparison.csv`` (``--output`` changes the file name).
 """
 
 import argparse
@@ -36,6 +36,7 @@ def parse_args():
     parser.add_argument('--methods', nargs='+', default=None)
     parser.add_argument('--classes', nargs='+', default=None)
     parser.add_argument('--n_boot', type=int, default=1000)
+    parser.add_argument('--output', default='comparison.csv')
     parser.add_argument('--seed', type=int, default=0)
     return parser.parse_args()
 
@@ -134,7 +135,7 @@ def main():
             other = np.mean([o[metric] for _, o in pairs], axis=0)
             rows.append(summarize('mean', method, metric, ref, other))
 
-    path = os.path.join(args.results, 'comparison.csv')
+    path = os.path.join(args.results, args.output)
     with open(path, 'w', newline='', encoding='utf-8') as fh:
         writer = csv.DictWriter(fh, fieldnames=COLUMNS)
         writer.writeheader()

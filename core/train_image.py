@@ -24,7 +24,9 @@ def _train_epoch(model, optimizer, train_loader, device, desc):
     losses = []
     for views, _ in tqdm(train_loader, desc=desc, leave=False):
         optimizer.zero_grad()
-        z = model(data.all_views(views, device))
+        with torch.no_grad():
+            features = model.features(data.all_views(views, device))
+        z = model.nf(features)
         loss = nll_loss(z, model.nf.jacobian(run_forward=False))
         loss.backward()
         optimizer.step()
@@ -48,7 +50,7 @@ def train_image_head(class_name, dataset_path, out_dir, device, tracker, epochs=
     """
     pre_epochs, meta_epochs = epochs or (c.pre_epochs, c.meta_epochs)
     trainset = data.TrainDataset(dataset_path, class_name, n_views=c.n_transforms)
-    testset = data.TestDataset(dataset_path, class_name, n_views=c.n_transforms_test)
+    testset = data.TestDataset(dataset_path, class_name)
     train_loader = data.loader(trainset, shuffle=True)
     print(f"  image head: {len(trainset)} training images, {len(testset)} test images")
 

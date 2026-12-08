@@ -3,7 +3,8 @@
     python -m baselines.evaluate_maps --dataset_name insplad-seg
 
 Holdout metrics: Image AUROC/AP, Pixel AUROC/AP, AUPRO (``core.metrics``), image accuracy/F1
-at the threshold that maximizes image F1 on the validation scores, pixel F1/IoU at the
+at the threshold that maximizes image F1 on the validation scores, the image F1-max of the
+literature (threshold chosen on the holdout labels, an optimistic bound), pixel F1/IoU at the
 threshold that maximizes pixel F1 on the validation maps, and the Image AUROC of the map
 alone (mean of its top 1%), which tells whether a separate image score is needed.
 Writes ``<results>/<method>/<class>/metrics.json`` and ``<results>/summary.csv``.
@@ -24,7 +25,7 @@ from core.pixel_head import image_score_from_map
 
 N_THRESHOLDS = 1000
 COLUMNS = ['method', 'class_name', 'n_images', 'n_anomalous', 'image_auroc', 'image_ap',
-           'image_accuracy', 'image_f1', 'image_threshold', 'pixel_auroc', 'pixel_ap', 'aupro',
+           'image_accuracy', 'image_f1', 'image_f1_max', 'image_threshold', 'pixel_auroc', 'pixel_ap', 'aupro',
            'pixel_f1', 'pixel_iou', 'threshold', 'image_auroc_map', 'seconds_per_image']
 
 
@@ -140,6 +141,8 @@ def evaluate(args, method, class_name):
                    seconds_per_image=(timing or {}).get('seconds_per_image'))
     metrics.update(image_metrics(labels, scores, prefix='image_'))
     metrics.update(classification_scores(labels, scores, image_threshold))
+    metrics['image_f1_max'] = classification_scores(
+        labels, scores, best_image_threshold(labels, scores))['image_f1']
     metrics['image_auroc_map'] = image_metrics(labels, map_scores(maps), prefix='')['auroc']
     metrics.update(pixel_metrics(maps, masks, aupro=not args.no_aupro))
     metrics.update(segmentation_scores(maps, masks, threshold))

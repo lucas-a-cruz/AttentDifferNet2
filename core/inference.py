@@ -33,9 +33,9 @@ class AnomalyDetector:
                 f"pad {self.recipe['pad']} ({self.recipe['pad_mode']}), tta {self.recipe['tta']}, "
                 f"sigma {self.recipe['sigma']}, image score {self.recipe['image_score']}")
 
-    def image_scores(self, dataset_with_rotations):
-        """SEDifferNet score per image (dataset with ``n_views`` fixed rotations)."""
-        return image_head_scores(self.image_model, dataset_with_rotations, self.device)
+    def image_scores(self, dataset):
+        """SEDifferNet score per image; a single-view dataset is rotated on the device."""
+        return image_head_scores(self.image_model, dataset, self.device)
 
     def nll(self, dataset):
         """Per-level NLL of every image (dataset with one unaugmented view)."""
@@ -52,8 +52,10 @@ class AnomalyDetector:
 
 
 def folder_datasets(folder):
-    """Datasets of an image folder: fixed rotations (image) and a single view (pixel)."""
-    return data.FolderDataset(folder, n_views=c.n_transforms_test), data.FolderDataset(folder)
+    """Datasets of an image folder for the image head and the pixel head (one view each: the
+    image head rotates it on the device)."""
+    dataset = data.FolderDataset(folder)
+    return dataset, dataset
 
 
 def denormalize(tensor):

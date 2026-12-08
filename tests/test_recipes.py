@@ -52,6 +52,20 @@ def test_baseline_recipe():
         (0, 'none', 'raw', '012', 4.0)
 
 
+@pytest.mark.parametrize('class_name', sorted(EPOCHS))
+def test_training_options_keep_the_legacy_inference(class_name):
+    r = resolve_recipe(INSPLAD, class_name, 'train_fn012_c19')
+    assert r['planned'] and r['training'] == dict(levels='012', feat_norm_levels='012', clamp_scale=1.9)
+    assert r['inference'] == resolve_recipe(INSPLAD, class_name, 'baseline')['inference']
+
+
+@pytest.mark.parametrize('class_name', sorted(EPOCHS))
+@pytest.mark.parametrize('recipe', ['baseline', 'train_fn012', 'train_c19'])
+def test_comparison_recipes_share_one_epoch_budget(class_name, recipe):
+    r = resolve_recipe(INSPLAD, class_name, recipe)
+    assert (r['epochs'], r['eval_interval']) == c.PIXEL_SHARED_EPOCHS
+
+
 def test_default_recipe_is_best_per_class():
     assert c.pixel_recipe == 'best_per_class'
     assert resolve_recipe(INSPLAD, 'vari-grip')['name'] == 'best_per_class'
