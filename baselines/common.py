@@ -7,12 +7,14 @@ in the same image order. Image paths are relative to the class folder.
 
 import csv
 import json
+import math
 import os
 import shutil
 
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MVTEC_TRAIN_IMAGES = 242  # mean training images per MVTec AD class (3629 / 15)
 SUBSETS = ('val', 'holdout')
 IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff')
 SCORES_FILE = 'scores.csv'
@@ -29,6 +31,17 @@ def split_variant(variant):
     parts = variant.split('+')
     pad_mode = parts[0] if parts[0] in PAD_MODES else None
     return pad_mode, parts[-1] if parts[-1] in TTA_NAMES else 'none'
+
+
+def mvtec_epochs(default_epochs, n_images):
+    """Epochs that show a class of ``n_images`` as many training images as ``default_epochs``
+    show an average MVTec AD class, capped at ``default_epochs``."""
+    scaled = math.floor(default_epochs * MVTEC_TRAIN_IMAGES / n_images + 0.5)
+    return min(default_epochs, max(1, scaled))
+
+
+def count_images(folder):
+    return sum(name.lower().endswith(IMAGE_EXTENSIONS) for name in os.listdir(folder))
 
 
 def split_path(splits_dir, class_name):

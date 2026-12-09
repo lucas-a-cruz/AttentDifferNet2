@@ -17,10 +17,15 @@ and the sigma scale with it; the official code keeps the epoch with the best
 (image AUROC + pixel AUROC + AUPRO) / 3 on the test set, here on the validation subset,
 evaluated every ``--eval_interval`` epochs. The exports have the same inference variants
 and per-level maps as ``run_anomalib.py``.
+
+The 200 official epochs assume MVTec AD, whose classes average 242 training images.
+``--mvtec_budget`` keeps the number of training images seen instead: each class trains
+``200 x 242 / n_images`` epochs (at most 200), evaluated at the same relative cadence.
 """
 
 import argparse
 import json
+import math
 import os
 import random
 import time
@@ -32,8 +37,8 @@ import torch.nn.functional as F
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
-from baselines.common import (IMAGE_EXTENSIONS, SUBSETS, output_dir, relative_image, save_outputs,
-                              subset_dataset)
+from baselines.common import (IMAGE_EXTENSIONS, SUBSETS, mvtec_epochs, output_dir, relative_image,
+                              save_outputs, subset_dataset)
 from baselines.evaluate_maps import load_masks, pixel_metrics
 from baselines.levels import MAP_SIZE, gaussian_blur, save_levels, upsample
 from baselines.rdpp.de_resnet import de_wide_resnet50_2
@@ -62,6 +67,9 @@ def parse_args():
     parser.add_argument('--image_size', type=int, default=DEFAULT_SIZE)
     parser.add_argument('--epochs', type=int, default=200)
     parser.add_argument('--eval_interval', type=int, default=5)
+    parser.add_argument('--mvtec_budget', action='store_true',
+                        help='scale --epochs and --eval_interval so each class sees as many '
+                             'training images as --epochs on an average MVTec AD class')
     parser.add_argument('--batch_size', type=int, default=16)
     parser.add_argument('--proj_lr', type=float, default=0.001)
     parser.add_argument('--distill_lr', type=float, default=0.005)
@@ -186,18 +194,28 @@ def evaluate(model, class_dir, class_name, val_root, size, device):
     return metrics
 
 
+def schedule(args, n_images):
+    """``(epochs, eval_interval)`` of a class with ``n_images`` training images."""
+    if not args.mvtec_budget:
+        return args.epochs, args.eval_interval
+    epochs = mvtec_epochs(args.epochs, n_images)
+    return epochs, max(1, math.floor(args.eval_interval * epochs / args.epochs + 0.5))
+
+
 def train(args, model, class_name, val_root, checkpoint, device):
     class_dir = os.path.join(val_root, class_name)
-    loader = DataLoader(NoisyImages(image_paths(os.path.join(class_dir, 'train', 'good')),
-                                    args.image_size),
+    paths = image_paths(os.path.join(class_dir, 'train', 'good'))
+    loader = DataLoader(NoisyImages(paths, args.image_size),
                         batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers,
                         worker_init_fn=seed_worker)
+    epochs, eval_interval = schedule(args, len(paths))
+    print(f"{class_name}: {epochs} epochs, evaluation every {eval_interval}", flush=True)
     projection_loss = Revisit_RDLoss()
     optimizers = [torch.optim.Adam(model.proj.parameters(), lr=args.proj_lr, betas=(0.5, 0.999)),
                   torch.optim.Adam(list(model.decoder.parameters()) + list(model.bn.parameters()),
                                    lr=args.distill_lr, betas=(0.5, 0.999))]
     history, best = [], None
-    for epoch in range(1, args.epochs + 1):
+    for epoch in range(1, epochs + 1):
         model.train()
         model.encoder.eval()
         for step, (images, noisy) in enumerate(loader, start=1):
@@ -212,7 +230,7 @@ def train(args, model, class_name, val_root, checkpoint, device):
                 for optimizer in optimizers:
                     optimizer.step()
                     optimizer.zero_grad()
-        if epoch % args.eval_interval and epoch != args.epochs:
+        if epoch % eval_interval and epoch != epochs:
             continue
         metrics = dict(evaluate(model, class_dir, class_name, val_root, args.image_size, device),
                        epoch=epoch)

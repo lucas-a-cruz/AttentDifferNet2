@@ -28,6 +28,9 @@ per batch every map would have its own scale. The CFLOW maps are therefore norma
 over the whole exported subset, as in the original CFLOW-AD evaluation, and each image
 is decoded in a single fiber batch (the 64-row chunks only bound training memory).
 ``--from_checkpoint`` skips training and exports from the last checkpoint in ``--work_dir``.
+``--mvtec_budget`` keeps, for the models whose default schedule is in epochs (CFLOW-AD,
+Reverse Distillation), the number of training images seen on an average MVTec AD class
+(242 images): ``default_epochs x 242 / n_images`` epochs, at most the default.
 ``--input_size`` changes the model input (default 448); the maps are still exported at
 448 x 448 and the method is named ``<method>-<size>``.
 """
@@ -46,8 +49,9 @@ from anomalib.engine import Engine
 from anomalib.models import Cflow, Dinomaly, EfficientAd, Padim, Patchcore, ReverseDistillation
 from lightning.pytorch import seed_everything
 
-from baselines.common import (IMAGE_EXTENSIONS, PAD_MODES, SUBSETS, VARIANTS, output_dir,
-                              relative_image, save_outputs, subset_dataset)
+from baselines.common import (IMAGE_EXTENSIONS, PAD_MODES, SUBSETS, VARIANTS, count_images,
+                              mvtec_epochs, output_dir, relative_image, save_outputs,
+                              subset_dataset)
 from baselines.levels import save_levels
 
 IMG_SIZE = (448, 448)
@@ -84,6 +88,9 @@ def parse_args():
     parser.add_argument('--results', default='results')
     parser.add_argument('--work_dir', default=os.path.join('results', 'anomalib_work'))
     parser.add_argument('--max_epochs', type=int, default=None, help='overrides the per-model default')
+    parser.add_argument('--mvtec_budget', action='store_true',
+                        help='scale the epochs of epoch-based models so each class sees as many '
+                             'training images as the default epochs on an average MVTec AD class')
     parser.add_argument('--tta', action='store_true', help='also export the 4-flip maps')
     parser.add_argument('--variants', nargs='+', default=None, choices=VARIANTS,
                         help="default: plain, plus flips with --tta")
@@ -442,6 +449,17 @@ def variant_infos(model, method, variants, class_dir, pad, device):
     return infos
 
 
+def training_schedule(args, method, class_dir):
+    """Trainer schedule; ``--mvtec_budget`` rescales the models whose default is in epochs."""
+    if args.max_epochs:
+        return dict(max_epochs=args.max_epochs)
+    schedule = dict(MODELS[method][1])
+    if args.mvtec_budget and schedule['max_epochs'] > 1:
+        n_images = count_images(os.path.join(class_dir, 'train', 'good'))
+        schedule['max_epochs'] = mvtec_epochs(schedule['max_epochs'], n_images)
+    return schedule
+
+
 def run(args, method, class_name):
     seed_everything(args.seed, workers=True)
     roots = {subset: subset_dataset(args.splits_root, subset, args.dataset_name)
@@ -452,7 +470,8 @@ def run(args, method, class_name):
         model = load_model(method, args.input_size, work_dir)
     else:
         model = build_model(method, args.input_size)
-        schedule = dict(max_epochs=args.max_epochs) if args.max_epochs else MODELS[method][1]
+        schedule = training_schedule(args, method, os.path.join(roots['val'], class_name))
+        print(f"{class_name} / {method}: {schedule}", flush=True)
         engine = Engine(**schedule, accelerator=args.device, devices=1, default_root_dir=work_dir,
                         logger=False)
         engine.fit(model=model, datamodule=build_datamodule(
