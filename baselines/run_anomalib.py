@@ -31,6 +31,8 @@ is decoded in a single fiber batch (the 64-row chunks only bound training memory
 ``--mvtec_budget`` keeps, for the models whose default schedule is in epochs (CFLOW-AD,
 Reverse Distillation), the number of training images seen on an average MVTec AD class
 (242 images): ``default_epochs x 242 / n_images`` epochs, at most the default.
+``--max_train_images`` trains on a random subset of the normal images (drawn with ``--seed``,
+linked under ``--work_dir``), for PatchCore memory banks that do not fit in GPU memory.
 ``--input_size`` changes the model input (default 448); the maps are still exported at
 448 x 448 and the method is named ``<method>-<size>``.
 """
@@ -39,8 +41,10 @@ import argparse
 import contextlib
 import glob
 import os
+import shutil
 import time
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from anomalib.data import Folder
@@ -50,7 +54,7 @@ from anomalib.models import Cflow, Dinomaly, EfficientAd, Padim, Patchcore, Reve
 from lightning.pytorch import seed_everything
 
 from baselines.common import (IMAGE_EXTENSIONS, PAD_MODES, SUBSETS, VARIANTS, count_images,
-                              mvtec_epochs, output_dir, relative_image, save_outputs,
+                              link_file, mvtec_epochs, output_dir, relative_image, save_outputs,
                               subset_dataset)
 from baselines.levels import save_levels
 
@@ -88,6 +92,9 @@ def parse_args():
     parser.add_argument('--results', default='results')
     parser.add_argument('--work_dir', default=os.path.join('results', 'anomalib_work'))
     parser.add_argument('--max_epochs', type=int, default=None, help='overrides the per-model default')
+    parser.add_argument('--max_train_images', type=int, default=None,
+                        help='train on a random subset of at most this many normal images '
+                             '(drawn with --seed); for memory banks that do not fit in memory')
     parser.add_argument('--mvtec_budget', action='store_true',
                         help='scale the epochs of epoch-based models so each class sees as many '
                              'training images as the default epochs on an average MVTec AD class')
@@ -131,10 +138,25 @@ def load_model(method, input_size, work_dir):
     return MODELS[method][0].load_from_checkpoint(path, **model_kwargs(method, input_size))
 
 
-def build_datamodule(class_dir, method, args):
+def training_subset(class_dir, work_dir, max_images, seed):
+    """``train/good`` of the class, or a folder of links to ``max_images`` of its images drawn
+    with ``seed`` when it has more."""
+    train_dir = os.path.join(class_dir, 'train', 'good')
+    names = sorted(n for n in os.listdir(train_dir) if n.lower().endswith(IMAGE_EXTENSIONS))
+    if not max_images or len(names) <= max_images:
+        return 'train/good'
+    chosen = np.random.default_rng(seed).choice(len(names), max_images, replace=False)
+    subset_dir = os.path.abspath(os.path.join(work_dir, f'train_subset_{max_images}'))
+    shutil.rmtree(subset_dir, ignore_errors=True)
+    for i in sorted(chosen):
+        link_file(os.path.join(train_dir, names[i]), os.path.join(subset_dir, names[i]))
+    return subset_dir
+
+
+def build_datamodule(class_dir, method, args, normal_dir='train/good'):
     test_dir = os.path.join(class_dir, 'test')
     defects = sorted(d for d in os.listdir(test_dir) if d != 'good')
-    return Folder(name=os.path.basename(class_dir), root=class_dir, normal_dir='train/good',
+    return Folder(name=os.path.basename(class_dir), root=class_dir, normal_dir=normal_dir,
                   abnormal_dir=[f'test/{d}' for d in defects], normal_test_dir='test/good',
                   val_split_mode='same_as_test',
                   train_batch_size=1 if method == 'efficient_ad' else args.batch_size,
@@ -474,8 +496,9 @@ def run(args, method, class_name):
         print(f"{class_name} / {method}: {schedule}", flush=True)
         engine = Engine(**schedule, accelerator=args.device, devices=1, default_root_dir=work_dir,
                         logger=False)
-        engine.fit(model=model, datamodule=build_datamodule(
-            os.path.join(roots['val'], class_name), method, args))
+        class_dir = os.path.join(roots['val'], class_name)
+        normal_dir = training_subset(class_dir, work_dir, args.max_train_images, args.seed)
+        engine.fit(model=model, datamodule=build_datamodule(class_dir, method, args, normal_dir))
     device = 'cuda' if args.device != 'cpu' and torch.cuda.is_available() else 'cpu'
     if method == 'cflow':
         model.model.fiber_batch_size = 1 << 20
