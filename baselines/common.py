@@ -1,8 +1,8 @@
 """Conventions shared by every method of the baseline comparison.
 
 Each method writes, for every class and subset (``val``/``holdout``), a folder with
-``scores.csv`` (image, label, image_score) and ``maps.npy`` (N x H x W, float16)
-in the same image order. Image paths are relative to the class folder.
+``scores.csv`` (image, label, image_score) and ``maps.npy`` (N x H x W, float16, or float32
+when a value exceeds the float16 range) in the same image order. Image paths are relative to the class folder.
 """
 
 import csv
@@ -62,6 +62,13 @@ def output_dir(results_dir, method, class_name, subset):
     return os.path.join(results_dir, method, class_name, subset)
 
 
+def compact_maps(maps):
+    stacked = np.stack(maps).astype(np.float32)
+    if np.abs(stacked).max() < np.finfo(np.float16).max:
+        return stacked.astype(np.float16)
+    return stacked
+
+
 def save_outputs(out_dir, images, labels, image_scores, maps, seconds_per_image=None):
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, SCORES_FILE), 'w', newline='', encoding='utf-8') as fh:
@@ -69,7 +76,7 @@ def save_outputs(out_dir, images, labels, image_scores, maps, seconds_per_image=
         writer.writerow(['image', 'label', 'image_score'])
         for image, label, score in zip(images, labels, image_scores):
             writer.writerow([image, int(label), float(score)])
-    np.save(os.path.join(out_dir, MAPS_FILE), np.stack(maps).astype(np.float16))
+    np.save(os.path.join(out_dir, MAPS_FILE), compact_maps(maps))
     if seconds_per_image is not None:
         with open(os.path.join(out_dir, TIMING_FILE), 'w', encoding='utf-8') as fh:
             json.dump(dict(seconds_per_image=seconds_per_image), fh, indent=2)

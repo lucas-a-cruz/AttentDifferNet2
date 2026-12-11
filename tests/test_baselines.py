@@ -304,3 +304,13 @@ def test_image_heads_and_scores_fall_back_in_order(prepared, tmp_path):
         scores = load_outputs(output_dir(results, 'adn2-train_c19', CLASS, subset))[2]
         reference = load_outputs(output_dir(results, 'sedifferent-baseline', CLASS, subset))[2]
         assert np.allclose(scores, reference)
+
+
+def test_maps_beyond_float16_range_stay_finite(tmp_path):
+    small = [np.full((4, 4), 1.5, dtype=np.float32)]
+    large = [np.full((4, 4), 1e6, dtype=np.float32)]
+    save_outputs(str(tmp_path / 'small'), ['a.png'], [0], [0.0], small)
+    save_outputs(str(tmp_path / 'large'), ['a.png'], [0], [0.0], large)
+    assert load_outputs(str(tmp_path / 'small'))[3].dtype == np.float16
+    maps = load_outputs(str(tmp_path / 'large'))[3]
+    assert np.isfinite(maps).all() and maps.max() == 1e6
