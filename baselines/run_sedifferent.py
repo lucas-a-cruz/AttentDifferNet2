@@ -49,7 +49,7 @@ from core.data import TestDataset
 from core.evaluation import image_views
 from core.inference import AnomalyDetector
 from core.model import image_anomaly_score
-from core.pixel_head import LEVEL_CHANNELS, SCORE_MODES, compute_level_stats, levels_to_str
+from core.pixel_head import SCORE_MODES, compute_level_stats, level_channels, levels_to_str
 from core.recipes import resolve_recipe
 from core.utils import (IMAGE_HEAD_FILE, PIXEL_HEAD_FILE, latest_run, resolve_device,
                         resolve_models, set_seed)
@@ -249,7 +249,7 @@ def export_variants(args, models, class_name, roots, device):
             level_stats[padding] = compute_level_stats(head, data.loader(stats_set))
         info = dict(modes=list(SCORE_MODES), mean=[m for m, _ in level_stats[padding]],
                     std=[s for _, s in level_stats[padding]],
-                    channels=[LEVEL_CHANNELS[level] for level in head.trained_levels])
+                    channels=[level_channels(head.recipe)[level] for level in head.trained_levels])
         name = args.name if variant == 'plain' else f'{args.name}+{variant}'
         for subset in SUBSETS:
             export(args, name, detector, roots, class_name, subset, *scores[subset], info=info)

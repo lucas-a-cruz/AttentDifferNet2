@@ -36,7 +36,8 @@ from torch import nn
 
 import config as c
 
-LEVEL_CHANNELS = (64, 192, 256)
+BACKBONE_CHANNELS = {'alexnet': (64, 192, 256), 'wide_resnet50': (256, 512, 1024)}
+LEVEL_CHANNELS = BACKBONE_CHANNELS['alexnet']
 SCORE_MODES = ('raw', 'per_level_std', 'cflow_original')
 TTA_MODES = {'none': ('id',), 'hflip': ('id', 'h'), 'flips': ('id', 'h', 'v', 'hv')}
 PAD_MODES = ('reflect', 'replicate')
@@ -123,6 +124,50 @@ class FeatureExtractor(nn.Module):
         if crop > 0:
             levels = [t[:, :, crop:crop + self.out_size, crop:crop + self.out_size] for t in levels]
         return levels
+
+
+class WideResNetExtractor(nn.Module):
+    """layer1/layer2/layer3 of an ImageNet WideResNet-50-2, the backbone of PatchCore, CFLOW-AD
+    and RD++, on the ``out_size`` grid. Used instead of the image head's AlexNet to measure how
+    much of the localization comes from the feature extractor."""
+
+    def __init__(self, out_size=c.pixel_out_size, pad=0, pad_mode='reflect'):
+        super().__init__()
+        from torchvision.models import Wide_ResNet50_2_Weights, wide_resnet50_2
+        if pad_mode not in PAD_MODES:
+            raise ValueError(f"unknown pad_mode {pad_mode!r}; use {PAD_MODES}")
+        net = wide_resnet50_2(weights=Wide_ResNet50_2_Weights.IMAGENET1K_V1)
+        self.stem = nn.Sequential(net.conv1, net.bn1, net.relu, net.maxpool)
+        self.layer1, self.layer2, self.layer3 = net.layer1, net.layer2, net.layer3
+        self.out_size, self.pad, self.pad_mode = out_size, pad, pad_mode
+        for p in self.parameters():
+            p.requires_grad_(False)
+
+    @torch.no_grad()
+    def forward(self, x):
+        target, crop = self.out_size, 0
+        if self.pad > 0:
+            pad = snap_pad(self.pad, self.out_size, x.shape[-2])
+            crop = pad * self.out_size // x.shape[-2]
+            target = self.out_size + 2 * crop
+            x = F.pad(x, (pad,) * 4, mode=self.pad_mode)
+        l1 = self.layer1(self.stem(x))
+        l2 = self.layer2(l1)
+        l3 = self.layer3(l2)
+        levels = [F.interpolate(t, size=(target, target), mode='bilinear', align_corners=False)
+                  for t in (l1, l2, l3)]
+        if crop > 0:
+            levels = [t[:, :, crop:crop + self.out_size, crop:crop + self.out_size] for t in levels]
+        return levels
+
+
+def build_extractor(backbone, image_model, out_size=c.pixel_out_size, pad=0, pad_mode='reflect'):
+    """Feature extractor of the pixel head: the image head's AlexNet or a WideResNet-50-2."""
+    if backbone == 'alexnet':
+        return FeatureExtractor(image_model, out_size, pad, pad_mode)
+    if backbone == 'wide_resnet50':
+        return WideResNetExtractor(out_size, pad, pad_mode)
+    raise ValueError(f"unknown backbone {backbone!r}; use {tuple(BACKBONE_CHANNELS)}")
 
 
 def compute_feature_stats(extractor, data_loader, device, norm_levels):
@@ -231,12 +276,13 @@ class CondFlow(nn.Module):
 class PixelFlow(nn.Module):
     """One conditional flow per trained level (weights stored as ``cflow_state_dict``)."""
 
-    def __init__(self, levels, cond_dim, n_blocks, hidden, clamp_scale):
+    def __init__(self, levels, cond_dim, n_blocks, hidden, clamp_scale, backbone='alexnet'):
         super().__init__()
         self.levels = parse_levels(levels)
         self.cond_dim = cond_dim
+        self.backbone = backbone
         self.flows = nn.ModuleList([
-            CondFlow(LEVEL_CHANNELS[level], cond_dim, n_blocks, hidden, clamp_scale)
+            CondFlow(BACKBONE_CHANNELS[backbone][level], cond_dim, n_blocks, hidden, clamp_scale)
             for level in self.levels])
 
     def nll_per_level(self, feats, chunk_size=4096):
@@ -295,13 +341,13 @@ class PixelHead:
 
     def __init__(self, image_model, flow, recipe, feat_stats=None, level_stats=None, device='cpu'):
         self.flow = flow.to(device).eval()
-        self.recipe = dict(recipe)
+        self.recipe = dict(recipe, backbone=flow.backbone)
         self.feat_stats = feat_stats
         self.level_stats = level_stats
         self.device = device
         self.trained_levels = flow.levels
-        self.extractor = FeatureExtractor(image_model, pad=self.recipe['pad'],
-                                          pad_mode=self.recipe['pad_mode']).to(device).eval()
+        self.extractor = build_extractor(flow.backbone, image_model, pad=self.recipe['pad'],
+                                         pad_mode=self.recipe['pad_mode']).to(device).eval()
 
     def trained_features(self, images):
         feats = self.extractor(images)
@@ -360,13 +406,17 @@ class Cohort:
         if recipe['score_mode'] != 'cflow_original':
             return cls()
         index = _level_index(recipe['levels'], trained_levels)
-        channels = [LEVEL_CHANNELS[trained_levels[i]] for i in index]
+        channels = [level_channels(recipe)[trained_levels[i]] for i in index]
         level_max = [max(float((-torch.as_tensor(nll[i]).double() / ch).max()) for nll in nll_cache)
                      for i, ch in zip(index, channels)]
         cohort = cls(level_max=level_max)
         cohort.global_max = max(float(_cflow_probability(nll, recipe, trained_levels, cohort).max())
                                 for nll in nll_cache)
         return cohort
+
+
+def level_channels(recipe):
+    return BACKBONE_CHANNELS[recipe.get('backbone', 'alexnet')]
 
 
 def _level_index(levels, trained_levels):
@@ -387,7 +437,7 @@ def _cflow_probability(nll, recipe, trained_levels, cohort):
     nll = torch.as_tensor(nll).unsqueeze(0)
     total = 0
     for k, i in enumerate(_level_index(recipe['levels'], trained_levels)):
-        log_prob = -nll[:, i].double() / LEVEL_CHANNELS[trained_levels[i]]
+        log_prob = -nll[:, i].double() / level_channels(recipe)[trained_levels[i]]
         total = total + _upsample(torch.exp(log_prob - cohort.level_max[k]), recipe['align_corners'])
     return total[0]
 
@@ -448,7 +498,8 @@ def build_flow(hparams):
     return PixelFlow(levels=hparams.get('levels'), cond_dim=hparams.get('cond_dim', c.pixel_cond_dim),
                      n_blocks=hparams.get('n_blocks', c.pixel_n_blocks),
                      hidden=hparams.get('hidden', c.pixel_hidden),
-                     clamp_scale=hparams.get('clamp_scale', 0.5))
+                     clamp_scale=hparams.get('clamp_scale', 0.5),
+                     backbone=hparams.get('backbone', 'alexnet'))
 
 
 def save_pixel_head(path, flow, hparams, **extra):

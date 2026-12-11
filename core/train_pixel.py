@@ -21,7 +21,7 @@ import config as c
 from core import data
 from core.evaluation import cache_nll, evaluate_maps, load_masks
 from core.level_ablation import run_level_ablation
-from core.pixel_head import (FeatureExtractor, PixelFlow, PixelHead, apply_feature_stats,
+from core.pixel_head import (PixelFlow, PixelHead, apply_feature_stats, build_extractor,
                              clip_flow_grads, compute_feature_stats, compute_level_stats,
                              parse_levels, save_pixel_head)
 from core.utils import save_json
@@ -60,23 +60,26 @@ def train_pixel_head(image_model, image_head_path, recipe, dataset_path, out_dir
     eval_interval = min(recipe['eval_interval'], n_epochs)
     levels = parse_levels(training['levels'])
     norm_levels = training['feat_norm_levels']
+    backbone = training.get('backbone', 'alexnet')
+    if backbone != 'alexnet':
+        inference['backbone'] = backbone
 
     trainset = data.TrainDataset(dataset_path, class_name, n_views=1)
     train_loader = data.loader(trainset, shuffle=True)
     testset = data.TestDataset(dataset_path, class_name, n_views=1)
     masks, labels = load_masks(testset), testset.labels
-    print(f"  pixel head: recipe {recipe['name']} | training levels {training['levels']} | "
+    print(f"  pixel head: recipe {recipe['name']} | {backbone} | training levels {training['levels']} | "
           f"{n_epochs} epochs | {len(trainset)} training, {len(testset)} test")
 
     # Frozen features and optional per-channel standardization.
-    extractor = FeatureExtractor(image_model).to(device).eval()
+    extractor = build_extractor(backbone, image_model).to(device).eval()
     feat_stats = None
     if norm_levels:
         feat_stats = compute_feature_stats(extractor, train_loader, device, norm_levels)
         feat_stats = [feat_stats[level] for level in levels]
 
     flow = PixelFlow(levels, c.pixel_cond_dim, c.pixel_n_blocks, c.pixel_hidden,
-                     training['clamp_scale']).to(device)
+                     training['clamp_scale'], backbone).to(device)
     optimizer = torch.optim.Adam(flow.parameters(), lr=c.pixel_lr)
     scheduler = torch.optim.lr_scheduler.LambdaLR(
         optimizer, _lr_lambda(n_epochs, c.pixel_warmup_epochs))
@@ -150,7 +153,7 @@ def train_pixel_head(image_model, image_head_path, recipe, dataset_path, out_dir
                    attention='se', feat_pool=0, levels=levels, feat_norm=bool(norm_levels),
                    feat_norm_levels=parse_levels(norm_levels) if norm_levels else None,
                    score_mode=selection_recipe['score_mode'], reflect_pad=0, pad_mode='reflect',
-                   no_rotation=not c.transf_rotations)
+                   no_rotation=not c.transf_rotations, backbone=backbone)
     path = os.path.join(out_dir, 'pixel_head.pt')
     save_pixel_head(path, flow, hparams, epoch=best['epoch'], pixel_auroc=best['auroc'],
                     feat_stats=feat_stats, training_recipe=recipe, inference_recipe=inference,

@@ -104,6 +104,7 @@ planned_dataset = "insplad-seg"   # folder name of dataset_path
 #   training.levels            levels the head is trained on
 #   training.feat_norm_levels  levels standardized per channel before the flow (None = none)
 #   training.clamp_scale       bound on the log-scale of the affine couplings
+#   training.backbone          "alexnet" (the image head's, default) or "wide_resnet50"
 #   inference.pad / pad_mode   input padding before the backbone (pixels)
 #   inference.tta              "none", "hflip" or "flips" (4 mirrored views)
 #   inference.score_mode       "raw", "per_level_std" or "cflow_original"
@@ -185,6 +186,9 @@ TRAINING_OPTIONS = {
     "fn0": dict(feat_norm_levels="0"),
     "c19": dict(clamp_scale=1.9),
     "fn012_c19": dict(feat_norm_levels="012", clamp_scale=1.9),
+    # Backbone study: the pixel head on the WideResNet-50-2 of PatchCore, CFLOW-AD and RD++.
+    "wrn50": dict(backbone="wide_resnet50"),
+    "wrn50_fn012": dict(backbone="wide_resnet50", feat_norm_levels="012"),
 }
 PIXEL_RECIPES.update({f"train_{name}": dict(training=training, inference={}, per_class={})
                       for name, training in TRAINING_OPTIONS.items()})

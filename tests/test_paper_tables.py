@@ -23,7 +23,8 @@ def summary_row(method, class_name, value):
 def run(tmp_path, monkeypatch):
     output = tmp_path / 'tables.tex'
     monkeypatch.setattr(sys, 'argv', ['paper_tables', '--results', str(tmp_path),
-                                      '--classes', *CLASSES, '--output', str(output)])
+                                      '--classes', *CLASSES, '--output', str(output),
+                                      '--reference', 'sedifferent-baseline'])
     paper_tables.main()
     return output.read_text(encoding='utf-8')
 
