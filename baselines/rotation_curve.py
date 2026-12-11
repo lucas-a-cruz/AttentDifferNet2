@@ -7,8 +7,9 @@ The image score is the mean of ``z**2`` over the evenly spaced rotations, so the
 image under each of the 64 rotations is computed once and the score with ``k`` rotations
 (``k`` dividing 64) is the mean over the columns ``offset, offset + 64/k, ...``; each of the
 ``64/k`` offsets gives an equally valid set of angles. The image heads are found as in the
-vanilla export, whose stored scores the 64-rotation scores must reproduce. Writes
-``<output>/<class>_<subset>.npz``, ``rotations.csv``, ``timing.csv`` and ``rotations.pdf/png``.
+vanilla export, whose stored scores the 64-rotation scores must rank the same way
+(``reference_check.csv``). Writes ``<output>/<class>_<subset>.npz``, ``rotations.csv``,
+``timing.csv`` and ``rotations.pdf/png``.
 """
 
 import argparse
@@ -70,16 +71,28 @@ def seconds_per_image(model, dataset, device, k, n_images):
     return float(np.mean(times[1:] or times))
 
 
-def check_reference(args, class_name, subset, images, scores):
+def check_reference(args, class_name, subset, images, labels, scores):
+    """Agreement of the 64-rotation scores with the vanilla export, whose scores may come from an
+    earlier export that rotated the images with PIL instead of on the device."""
+    from scipy.stats import spearmanr
+    from sklearn.metrics import roc_auc_score
     from baselines.common import load_outputs, output_dir
     stored_images, _, stored, _, _ = load_outputs(output_dir(args.results, args.reference, class_name, subset))
     lookup = dict(zip(stored_images, stored))
     expected = np.array([lookup[image] for image in images])
-    gap = float(np.max(np.abs(scores.mean(axis=1) - expected) / np.maximum(np.abs(expected), 1e-12)))
-    print(f"{class_name}/{subset}: largest relative gap to {args.reference} {gap:.2e}")
-    if gap > 1e-3:
-        raise ValueError(f"{class_name}/{subset}: the 64-rotation scores do not reproduce "
-                         f"{args.reference}; another image head was used")
+    ours = scores.mean(axis=1)
+    row = dict(class_name=class_name, subset=subset,
+               max_relative_gap=float(np.max(np.abs(ours - expected) / np.maximum(np.abs(expected), 1e-12))),
+               spearman=float(spearmanr(ours, expected)[0]),
+               auroc_reference=float(roc_auc_score(labels, expected)),
+               auroc_recomputed=float(roc_auc_score(labels, ours)))
+    print(f"{class_name}/{subset}: gap {row['max_relative_gap']:.2e}, spearman {row['spearman']:.5f}, "
+          f"AUROC {args.reference} {row['auroc_reference']:.4f} vs recomputed {row['auroc_recomputed']:.4f}",
+          flush=True)
+    if row['spearman'] < 0.99:
+        raise ValueError(f"{class_name}/{subset}: the 64-rotation scores rank the images differently "
+                         f"from {args.reference}; another image head was used")
+    return row
 
 
 def compute(args):
@@ -90,7 +103,7 @@ def compute(args):
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     os.makedirs(args.output, exist_ok=True)
-    timing = []
+    timing, checks = [], []
     for class_name in args.classes:
         path = newest_image_head(args.image_head_from, class_name)
         if not path:
@@ -101,7 +114,7 @@ def compute(args):
             roots = {subset: subset_dataset(args.splits_root, subset, args.dataset_name)}
             dataset, images = subset_dataset_images(roots, class_name, subset)
             scores = view_scores(model, dataset, device)
-            check_reference(args, class_name, subset, images, scores)
+            checks.append(check_reference(args, class_name, subset, images, dataset.labels, scores))
             np.savez(os.path.join(args.output, f'{class_name}_{subset}.npz'), images=np.array(images),
                      labels=np.array(dataset.labels), scores=scores)
             if subset == 'holdout':
@@ -110,6 +123,7 @@ def compute(args):
                                                                     args.timing_images))
                            for k in COUNTS]
     write_csv(os.path.join(args.output, 'timing.csv'), timing)
+    write_csv(os.path.join(args.output, 'reference_check.csv'), checks)
 
 
 def curve(scores, labels):
