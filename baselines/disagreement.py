@@ -9,8 +9,15 @@ ground-truth defect region (connected component) gets the fraction of its pixels
 method's threshold at 5% false-positive rate on validation normal pixels, and the regions are
 grouped by area, to see whether the reference loses mostly on small defects.
 
-Writes ``images.csv``, ``image_summary.csv``, ``regions.csv``, ``region_summary.csv`` and the
-example figures ``reference_only``, ``baselines_only`` and ``small_defects`` (pdf and png).
+Explanatory measures: the clutter of each scene (mean gradient magnitude of the image, split in
+terciles within each class), the area of each map above the pixel threshold, and, on anomalous
+images, whether the map peak falls on the defect (pointing game) and how many standard
+deviations the defect stands out from a ring around it and from the rest of the image.
+
+Writes ``images.csv``, ``image_summary.csv``, ``regions.csv``, ``region_summary.csv``,
+``clutter_summary.csv``, ``map_quality_summary.csv`` and the example figures
+``reference_only``, ``baselines_only`` (also split in ``_anomalous`` and ``_normal``) and
+``small_defects`` (pdf and png).
 """
 
 import argparse
@@ -23,6 +30,8 @@ from scipy import ndimage
 from baselines import qualitative as q
 
 AREA_EDGES = (0.001, 0.005, 0.02)
+CLUTTER_BINS = ('low', 'medium', 'high')
+POINTING_MARGIN, RING_INNER, RING_OUTER = 8, 4, 24
 AREA_BINS = ('<0.1%', '0.1-0.5%', '0.5-2%', '>2%')
 PIXEL_FPR = 0.05
 
@@ -66,6 +75,29 @@ def area_bin(fraction):
     return AREA_BINS[int(np.searchsorted(AREA_EDGES, fraction, side='right'))]
 
 
+def scene_clutter(picture):
+    """Mean gradient magnitude of the grey image in [0, 1]: how busy the scene is."""
+    grey = picture.astype(np.float32).mean(axis=2) / 255.0
+    return float(np.hypot(ndimage.sobel(grey, 0), ndimage.sobel(grey, 1)).mean())
+
+
+def map_quality(amap, mask):
+    """Whether the map peak falls on the defect, and how much the defect stands out from its
+    surroundings (ring around it) and from the rest of the image, in standard deviations."""
+    near = ndimage.binary_dilation(mask, iterations=POINTING_MARGIN)
+    inner = ndimage.binary_dilation(mask, iterations=RING_INNER)
+    ring = ndimage.binary_dilation(mask, iterations=RING_OUTER) & ~inner
+    rest = ~inner
+    inside = amap[mask].mean()
+
+    def contrast(region):
+        values = amap[region]
+        return float((inside - values.mean()) / (values.std() + 1e-8)) if values.size else float('nan')
+
+    return dict(pointing=int(near.flat[int(np.argmax(amap))]), ring_contrast=contrast(ring),
+                global_contrast=contrast(rest))
+
+
 def regions_of(mask):
     labelled, n = ndimage.label(mask)
     return [labelled == k for k in range(1, n + 1)]
@@ -82,33 +114,42 @@ def analyse_class(args, class_name, rng):
     others_right = np.sum([correct[o] for o in others], axis=0)
     majority = len(others) / 2
 
-    image_rows = []
-    for i, image in enumerate(images):
-        image_rows.append(dict(class_name=class_name, image=image, label=int(labels[i]),
-                               defect_type=defect_type(image), defect_area=float(masks[i].mean()),
-                               **{f'{n}_correct': int(correct[n][i]) for n in names},
-                               **{f'{n}_margin': float(margin[n][i]) for n in names}))
-
     thresholds = {n: normal_pixel_threshold(args.results, n, class_name, rng) for n in names}
-    region_rows = []
-    for i in np.flatnonzero(labels == 1):
-        maps = {n: np.asarray(methods[n]['maps'][methods[n]['index'][images[i]]], dtype=np.float32)
+    clutter = np.array([scene_clutter(q.load_image(root, class_name, image)) for image in images])
+    clutter_bin = np.minimum((q.percentile_rank(clutter) * len(CLUTTER_BINS)).astype(int),
+                             len(CLUTTER_BINS) - 1)
+    image_rows, region_rows = [], []
+    for i, image in enumerate(images):
+        maps = {n: np.asarray(methods[n]['maps'][methods[n]['index'][image]], dtype=np.float32)
                 for n in names}
-        for k, region in enumerate(regions_of(masks[i])):
-            fraction = float(region.mean())
-            region_rows.append(dict(class_name=class_name, image=images[i], region=k,
-                                    defect_type=defect_type(images[i]), area=fraction,
-                                    area_bin=area_bin(fraction),
-                                    **{f'{n}_coverage': float(np.mean(maps[n][region] > thresholds[n]))
-                                       for n in names}))
+        row = dict(class_name=class_name, image=image, label=int(labels[i]),
+                   defect_type=defect_type(image), defect_area=float(masks[i].mean()),
+                   clutter=float(clutter[i]), clutter_bin=CLUTTER_BINS[clutter_bin[i]],
+                   **{f'{n}_correct': int(correct[n][i]) for n in names},
+                   **{f'{n}_margin': float(margin[n][i]) for n in names},
+                   **{f'{n}_marked_area': float(np.mean(maps[n] > thresholds[n])) for n in names})
+        if labels[i]:
+            for n in names:
+                row.update({f'{n}_{k}': v for k, v in map_quality(maps[n], masks[i]).items()})
+            for k, region in enumerate(regions_of(masks[i])):
+                fraction = float(region.mean())
+                region_rows.append(dict(class_name=class_name, image=image, region=k,
+                                        defect_type=defect_type(image), area=fraction,
+                                        area_bin=area_bin(fraction),
+                                        **{f'{n}_coverage': float(np.mean(maps[n][region] > thresholds[n]))
+                                           for n in names}))
+        image_rows.append(row)
 
     examples = {}
     gap = margin[ref] - np.mean([margin[o] for o in others], axis=0)
-    picks = dict(reference_only=correct[ref] & (others_right < majority),
-                 baselines_only=~correct[ref] & (others_right > majority))
-    for kind, allowed in picks.items():
+    ref_only = correct[ref] & (others_right < majority)
+    others_only = ~correct[ref] & (others_right > majority)
+    picks = {'reference_only': (ref_only, 1), 'baselines_only': (others_only, -1)}
+    for kind, (allowed, sign) in list(picks.items()):
+        for label, suffix in ((1, '_anomalous'), (0, '_normal')):
+            picks[kind + suffix] = (allowed & (labels == label), sign)
+    for kind, (allowed, sign) in picks.items():
         if allowed.any():
-            sign = 1 if kind == 'reference_only' else -1
             i = int(np.flatnonzero(allowed)[np.argmax(sign * gap[allowed])])
             examples[kind] = q.make_row(root, class_name, images[i], masks[i], labels[i], methods)
     if region_rows:
@@ -158,6 +199,46 @@ def region_summary(region_rows, names):
     return rows
 
 
+def clutter_summary(image_rows, names):
+    """Per scene-clutter tercile (within each class): image error rates and the area of the
+    normal images marked above the pixel threshold."""
+    rows = []
+    for bin_name in CLUTTER_BINS:
+        part = [r for r in image_rows if r['clutter_bin'] == bin_name]
+        normal = [r for r in part if not r['label']]
+        anomalous = [r for r in part if r['label']]
+        for n in names:
+            rows.append(dict(clutter_bin=bin_name, method=n, n_normal=len(normal),
+                             n_anomalous=len(anomalous),
+                             false_alarm_rate=mean_of(normal, lambda r: 1 - r[f'{n}_correct']),
+                             miss_rate=mean_of(anomalous, lambda r: 1 - r[f'{n}_correct']),
+                             normal_marked_area=mean_of(normal, lambda r: r[f'{n}_marked_area'])))
+    return rows
+
+
+def map_quality_summary(image_rows, names):
+    """Per class and method, over the anomalous images: pointing rate and median contrasts."""
+    rows = []
+    for class_name in sorted({r['class_name'] for r in image_rows}) + ['all']:
+        part = [r for r in image_rows if r['label'] and class_name in ('all', r['class_name'])]
+        for n in names:
+            rows.append(dict(class_name=class_name, method=n, n=len(part),
+                             pointing=mean_of(part, lambda r: r[f'{n}_pointing']),
+                             ring_contrast=median_of(part, f'{n}_ring_contrast'),
+                             global_contrast=median_of(part, f'{n}_global_contrast'),
+                             anomalous_marked_area=mean_of(part, lambda r: r[f'{n}_marked_area'])))
+    return rows
+
+
+def mean_of(rows, value):
+    return float(np.mean([value(r) for r in rows])) if rows else float('nan')
+
+
+def median_of(rows, key):
+    values = [r[key] for r in rows if not np.isnan(r[key])]
+    return float(np.median(values)) if values else float('nan')
+
+
 def write_csv(path, rows):
     fields = list(dict.fromkeys(k for row in rows for k in row))
     with open(path, 'w', newline='', encoding='utf-8') as fh:
@@ -180,6 +261,9 @@ def main():
     write_csv(os.path.join(args.output, 'images.csv'), image_rows)
     write_csv(os.path.join(args.output, 'image_summary.csv'), image_summary(image_rows, args.methods))
     write_csv(os.path.join(args.output, 'regions.csv'), region_rows)
+    write_csv(os.path.join(args.output, 'clutter_summary.csv'), clutter_summary(image_rows, args.methods))
+    write_csv(os.path.join(args.output, 'map_quality_summary.csv'),
+              map_quality_summary(image_rows, args.methods))
     write_csv(os.path.join(args.output, 'region_summary.csv'), region_summary(region_rows, args.methods))
     for kind, rows in examples.items():
         q.plot_rows(args.methods, rows, os.path.join(args.output, kind))

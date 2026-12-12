@@ -50,3 +50,23 @@ def test_counts_disagreements_and_coverage_by_region_size(tmp_path):
     d.write_csv(os.path.join(args.output, 'r.csv'), d.region_summary(region_rows, args.methods))
     rows = list(csv.DictReader(open(os.path.join(args.output, 'r.csv'))))
     assert {r['area_bin'] for r in rows} == set(d.AREA_BINS)
+
+    quality = d.map_quality_summary(image_rows, args.methods)
+    by_method = {r['method']: r for r in quality if r['class_name'] == 'all'}
+    assert by_method['b1']['pointing'] == 1
+    assert by_method['ref']['global_contrast'] < by_method['b1']['global_contrast']
+    clutter = d.clutter_summary(image_rows, args.methods)
+    assert {r['clutter_bin'] for r in clutter} <= set(d.CLUTTER_BINS)
+    assert 'reference_only_anomalous' in examples
+
+
+def test_map_quality_measures_the_defect_against_its_surroundings():
+    mask = np.zeros((128, 128), dtype=bool)
+    mask[62:66, 62:66] = True
+    plateau = np.zeros((128, 128), dtype=np.float32)
+    plateau[20:108, 20:108] = 1.0
+    plateau[mask] = 1.2
+    plateau += np.random.default_rng(0).normal(scale=0.01, size=plateau.shape).astype(np.float32)
+    quality = d.map_quality(plateau, mask)
+    assert quality['pointing'] == 1
+    assert quality['global_contrast'] > 0 and quality['ring_contrast'] > quality['global_contrast']
