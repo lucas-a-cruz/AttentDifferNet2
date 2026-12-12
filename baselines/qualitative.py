@@ -89,25 +89,31 @@ def load_image(dataset_root, class_name, image):
     return np.asarray(Image.open(path).convert('RGB').resize((SIZE, SIZE), Image.BILINEAR))
 
 
-def class_panels(args, class_name, rng):
+def map_cell(method, j, label):
+    lo, hi = method['range']
+    amap = np.clip((np.asarray(method['maps'][j], dtype=np.float32) - lo) / (hi - lo), 0, 1)
+    return dict(map=amap, score=float(method['scores'][j]),
+                correct=bool((method['scores'][j] >= method['threshold']) == label))
+
+
+def make_row(root, class_name, image, mask, label, methods):
+    return dict(image=image, picture=load_image(root, class_name, image), mask=mask,
+                area=float(mask.mean()),
+                maps={name: map_cell(m, m['index'][image], label) for name, m in methods.items()})
+
+
+def load_class(args, class_name, rng):
     root = subset_dataset(args.splits_root, 'holdout', args.dataset_name)
     methods = {m: load_method(args.results, m, class_name, rng) for m in args.methods}
     first = methods[args.methods[0]]
     images = sorted(first['index'], key=first['index'].get)
-    labels = first['labels']
-    masks = load_masks(root, class_name, images)
-    panels = {}
-    for kind, i in select_images(images, labels, masks, methods).items():
-        row = dict(image=images[i], picture=load_image(root, class_name, images[i]), mask=masks[i],
-                   area=float(masks[i].mean()), maps={})
-        for name, m in methods.items():
-            j = m['index'][images[i]]
-            lo, hi = m['range']
-            amap = np.clip((np.asarray(m['maps'][j], dtype=np.float32) - lo) / (hi - lo), 0, 1)
-            row['maps'][name] = dict(map=amap, score=float(m['scores'][j]),
-                                     correct=bool((m['scores'][j] >= m['threshold']) == labels[i]))
-        panels[kind] = row
-    return panels
+    return root, methods, images, first['labels'], load_masks(root, class_name, images)
+
+
+def class_panels(args, class_name, rng):
+    root, methods, images, labels, masks = load_class(args, class_name, rng)
+    return {kind: make_row(root, class_name, images[i], masks[i], labels[i], methods)
+            for kind, i in select_images(images, labels, masks, methods).items()}
 
 
 def label_of(method):
@@ -115,18 +121,22 @@ def label_of(method):
 
 
 def plot(args, panels, kind):
+    rows = [(SHORT.get(class_name, class_name), kinds[kind]) for class_name, kinds in panels.items()]
+    plot_rows(args.methods, rows, os.path.join(args.output, kind))
+
+
+def plot_rows(methods, rows, path):
+    """Grid of ``(label, row)`` rows; writes ``path``.pdf and ``path``.png."""
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
-    rows = list(panels)
-    columns = ['Image', 'Ground truth'] + [label_of(m) for m in args.methods]
+    columns = ['Image', 'Ground truth'] + [label_of(m) for m in methods]
     fig, axes = plt.subplots(len(rows), len(columns), figsize=(1.45 * len(columns), 1.5 * len(rows)),
                              squeeze=False, gridspec_kw=dict(wspace=0.04, hspace=0.06))
-    for r, class_name in enumerate(rows):
-        row = panels[class_name][kind]
+    for r, (label, row) in enumerate(rows):
         cells = [(row['picture'], None, None), (row['mask'], 'gray', None)]
         cells += [(row['maps'][m]['map'], 'jet', RIGHT if row['maps'][m]['correct'] else WRONG)
-                  for m in args.methods]
+                  for m in methods]
         for c, (content, cmap, frame) in enumerate(cells):
             ax = axes[r, c]
             if cmap == 'jet':
@@ -144,9 +154,9 @@ def plot(args, panels, kind):
             if r == 0:
                 ax.set_title(columns[c], fontsize=8)
             if c == 0:
-                ax.set_ylabel(SHORT.get(class_name, class_name), fontsize=8)
+                ax.set_ylabel(label, fontsize=8)
     for extension in ('pdf', 'png'):
-        fig.savefig(os.path.join(args.output, f'{kind}.{extension}'), dpi=200, bbox_inches='tight')
+        fig.savefig(f'{path}.{extension}', dpi=200, bbox_inches='tight')
     plt.close(fig)
 
 
