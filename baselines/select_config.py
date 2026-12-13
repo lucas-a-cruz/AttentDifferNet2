@@ -11,7 +11,8 @@ Pixel AUROC and AUPRO (default, the epoch criterion of the official RD++ code),
 ``image_pixel`` (mean of both AUROCs), ``pixel`` or ``image``. Only configurations available for every class
 compete. Each method is chosen on its own exports (``<method>``, ``<method>+hflip``, ...,
 filtered by ``--variants``); ``--name`` pools the exports of all ``--methods`` into one choice,
-e.g. the training options of the pixel head. The outputs of the chosen configuration go to
+e.g. the training options of the pixel head; ``--levels`` keeps only maps built on those feature
+levels. The outputs of the chosen configuration go to
 ``<name>+global``; ``--loco`` also writes ``<name>+loco``, where each class gets the
 configuration chosen on the other classes. The validation grid of every export and class is
 cached in ``<results>/<export>/<class>/val_grid.json``.
@@ -56,6 +57,8 @@ def parse_args():
     parser.add_argument('--classes', nargs='+', default=None)
     parser.add_argument('--criterion', default='mean', choices=sorted(CRITERIA))
     parser.add_argument('--loco', action='store_true', help='also choose leaving each class out')
+    parser.add_argument('--levels', default=None,
+                        help='only map configurations on these feature levels, e.g. 012 (0-based)')
     parser.add_argument('--recompute', action='store_true', help='ignore the cached validation grids')
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
     return parser.parse_args()
@@ -119,6 +122,8 @@ def class_table(args, family, class_name, regions):
         if not has_subsets(args.results, export, class_name):
             continue
         for entry in validation_grid(args, export, class_name, regions):
+            if args.levels and ''.join(map(str, entry.get('levels') or [])) != args.levels:
+                continue
             for mode, image in entry['image_auroc'].items():
                 config = dict(source=method, variant=variant, score_mode=entry['score_mode'],
                               levels=entry.get('levels'), align_corners=entry.get('align_corners'),
